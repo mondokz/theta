@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,7 +20,7 @@ import static hu.bme.mit.theta.core.decl.Decls.Var;
 import static hu.bme.mit.theta.core.type.anytype.Exprs.Prime;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.*;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.*;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hu.bme.mit.theta.analysis.Analysis;
 import hu.bme.mit.theta.analysis.LTS;
@@ -50,8 +50,8 @@ import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
 import hu.bme.mit.theta.sts.STS;
 import hu.bme.mit.theta.sts.STS.Builder;
 import java.util.function.Predicate;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public class StsPredTest {
 
@@ -60,7 +60,7 @@ public class StsPredTest {
     final ItpSolver refinementSolver = Z3LegacySolverFactory.getInstance().createItpSolver();
     STS sts = null;
 
-    @Before
+    @BeforeEach
     public void setUp() {
         final VarDecl<IntType> vx = Var("x", Int());
         final Expr<IntType> x = vx.getRef();
@@ -70,7 +70,7 @@ public class StsPredTest {
         builder.addInit(Eq(x, Int(0)));
         builder.addTrans(
                 And(
-                        Imply(Lt(x, Int(mod)), Eq(Prime(x), Add(x, Int(1)))),
+                        Imply(Lt(x, Int(mod)), Eq(Prime(x), Inc(x))),
                         Imply(Geq(x, Int(mod)), Eq(Prime(x), Int(0)))));
         builder.setProp(Not(Eq(x, Int(mod))));
 

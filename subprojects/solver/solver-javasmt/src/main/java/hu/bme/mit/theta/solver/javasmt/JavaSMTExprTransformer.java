@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -50,41 +50,7 @@ import hu.bme.mit.theta.core.type.booltype.NotExpr;
 import hu.bme.mit.theta.core.type.booltype.OrExpr;
 import hu.bme.mit.theta.core.type.booltype.TrueExpr;
 import hu.bme.mit.theta.core.type.booltype.XorExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvAddExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvAndExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvArithShiftRightExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvConcatExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvEqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvExtractExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvLitExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvLogicShiftRightExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvMulExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvNegExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvNeqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvNotExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvOrExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvPosExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvRotateLeftExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvRotateRightExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSDivExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSExtExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSGeqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSGtExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSLeqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSLtExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSModExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSRemExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvShiftLeftExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSignChangeExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvSubExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvUDivExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvUGeqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvUGtExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvULeqExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvULtExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvURemExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvXorExpr;
-import hu.bme.mit.theta.core.type.bvtype.BvZExtExpr;
+import hu.bme.mit.theta.core.type.bvtype.*;
 import hu.bme.mit.theta.core.type.enumtype.EnumEqExpr;
 import hu.bme.mit.theta.core.type.enumtype.EnumLitExpr;
 import hu.bme.mit.theta.core.type.enumtype.EnumNeqExpr;
@@ -95,13 +61,16 @@ import hu.bme.mit.theta.core.type.fptype.FpAssignExpr;
 import hu.bme.mit.theta.core.type.fptype.FpDivExpr;
 import hu.bme.mit.theta.core.type.fptype.FpEqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpFromBvExpr;
+import hu.bme.mit.theta.core.type.fptype.FpFromIeeeBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsNanExpr;
+import hu.bme.mit.theta.core.type.fptype.FpIsZeroExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLitExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLtExpr;
+import hu.bme.mit.theta.core.type.fptype.FpMathFuncExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMaxExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMinExpr;
 import hu.bme.mit.theta.core.type.fptype.FpMulExpr;
@@ -115,6 +84,7 @@ import hu.bme.mit.theta.core.type.fptype.FpSqrtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpSubExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToFpExpr;
+import hu.bme.mit.theta.core.type.fptype.FpToIeeeBvExpr;
 import hu.bme.mit.theta.core.type.functype.FuncAppExpr;
 import hu.bme.mit.theta.core.type.functype.FuncType;
 import hu.bme.mit.theta.core.type.inttype.IntAddExpr;
@@ -132,6 +102,7 @@ import hu.bme.mit.theta.core.type.inttype.IntNeqExpr;
 import hu.bme.mit.theta.core.type.inttype.IntPosExpr;
 import hu.bme.mit.theta.core.type.inttype.IntRemExpr;
 import hu.bme.mit.theta.core.type.inttype.IntSubExpr;
+import hu.bme.mit.theta.core.type.inttype.IntToBvExpr;
 import hu.bme.mit.theta.core.type.inttype.IntToRatExpr;
 import hu.bme.mit.theta.core.type.rattype.RatAddExpr;
 import hu.bme.mit.theta.core.type.rattype.RatDivExpr;
@@ -149,33 +120,17 @@ import hu.bme.mit.theta.core.type.rattype.RatSubExpr;
 import hu.bme.mit.theta.core.type.rattype.RatToIntExpr;
 import hu.bme.mit.theta.core.utils.BvUtils;
 import java.util.ArrayList;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import org.sosy_lab.java_smt.api.ArrayFormula;
-import org.sosy_lab.java_smt.api.ArrayFormulaManager;
-import org.sosy_lab.java_smt.api.BitvectorFormula;
-import org.sosy_lab.java_smt.api.BitvectorFormulaManager;
-import org.sosy_lab.java_smt.api.BooleanFormula;
-import org.sosy_lab.java_smt.api.BooleanFormulaManager;
-import org.sosy_lab.java_smt.api.EnumerationFormula;
-import org.sosy_lab.java_smt.api.EnumerationFormulaManager;
-import org.sosy_lab.java_smt.api.FloatingPointFormula;
-import org.sosy_lab.java_smt.api.FloatingPointFormulaManager;
-import org.sosy_lab.java_smt.api.FloatingPointRoundingMode;
-import org.sosy_lab.java_smt.api.Formula;
-import org.sosy_lab.java_smt.api.FormulaType;
+import org.sosy_lab.java_smt.api.*;
 import org.sosy_lab.java_smt.api.FormulaType.FloatingPointType;
-import org.sosy_lab.java_smt.api.FunctionDeclaration;
-import org.sosy_lab.java_smt.api.IntegerFormulaManager;
-import org.sosy_lab.java_smt.api.NumeralFormula;
 import org.sosy_lab.java_smt.api.NumeralFormula.IntegerFormula;
 import org.sosy_lab.java_smt.api.NumeralFormula.RationalFormula;
-import org.sosy_lab.java_smt.api.QuantifiedFormulaManager;
-import org.sosy_lab.java_smt.api.RationalFormulaManager;
-import org.sosy_lab.java_smt.api.SolverContext;
 
 final class JavaSMTExprTransformer {
 
@@ -194,6 +149,13 @@ final class JavaSMTExprTransformer {
     private final SolverContext context;
 
     private final Cache<Expr<?>, Formula> exprToTerm;
+
+    // unbounded while one expression is transformed: evicting a shared subterm of a DAG
+    // mid-traversal would transform it again at each occurrence
+    private Map<Expr<?>, Formula> transforming = new IdentityHashMap<>();
+    private int transformDepth = 0;
+    // a bound variable has a different term in each scope
+    private int quantifierScopes = 0;
     private final DispatchTable<Formula> table;
     private final Env env;
 
@@ -281,6 +243,7 @@ final class JavaSMTExprTransformer {
                         .addCase(IntLeqExpr.class, this::transformIntLeq)
                         .addCase(IntLtExpr.class, this::transformIntLt)
                         .addCase(IntToRatExpr.class, this::transformIntToRat)
+                        .addCase(IntToBvExpr.class, this::transformIntToBv)
 
                         // Bitvectors
 
@@ -292,6 +255,7 @@ final class JavaSMTExprTransformer {
                         .addCase(BvAddExpr.class, this::transformBvAdd)
                         .addCase(BvSubExpr.class, this::transformBvSub)
                         .addCase(BvPosExpr.class, this::transformBvPos)
+                        .addCase(BvToIntExpr.class, this::transformBvToInt)
                         .addCase(BvSignChangeExpr.class, this::transformBvSignChange)
                         .addCase(BvNegExpr.class, this::transformBvNeg)
                         .addCase(BvMulExpr.class, this::transformBvMul)
@@ -341,11 +305,15 @@ final class JavaSMTExprTransformer {
                         .addCase(FpMaxExpr.class, this::transformFpMax)
                         .addCase(FpMinExpr.class, this::transformFpMin)
                         .addCase(FpSqrtExpr.class, this::transformFpSqrt)
+                        .addCase(FpMathFuncExpr.class, this::transformFpMathFunc)
                         .addCase(FpRemExpr.class, this::transformFpRem)
                         .addCase(FpIsNanExpr.class, this::transformFpIsNan)
                         .addCase(FpIsInfiniteExpr.class, this::transformFpIsInfinite)
+                        .addCase(FpIsZeroExpr.class, this::transformFpIsZero)
                         .addCase(FpFromBvExpr.class, this::transformFpFromBv)
                         .addCase(FpToBvExpr.class, this::transformFpToBv)
+                        .addCase(FpFromIeeeBvExpr.class, this::transformFpFromIeeeBv)
+                        .addCase(FpToIeeeBvExpr.class, this::transformFpToIeeeBv)
                         .addCase(FpToFpExpr.class, this::transformFpToFp)
 
                         // Functions
@@ -396,10 +364,24 @@ final class JavaSMTExprTransformer {
      */
 
     public Formula toTerm(final Expr<?> expr) {
+        final Formula known = quantifierScopes == 0 ? transforming.get(expr) : null;
+        if (known != null) {
+            return known;
+        }
+        transformDepth++;
         try {
-            return exprToTerm.get(expr, () -> table.dispatch(expr));
+            final Formula term = exprToTerm.get(expr, () -> table.dispatch(expr));
+            if (quantifierScopes == 0) {
+                transforming.put(expr, term);
+            }
+            return term;
         } catch (final ExecutionException e) {
             throw new AssertionError("Unhandled case: " + expr, e);
+        } finally {
+            if (--transformDepth == 0 && !transforming.isEmpty()) {
+                // clearing would walk the whole table of the largest expression so far
+                transforming = new IdentityHashMap<>();
+            }
         }
     }
 
@@ -471,19 +453,23 @@ final class JavaSMTExprTransformer {
 
     private Formula transformExists(final ExistsExpr expr) {
         env.push();
+        quantifierScopes++;
         final List<Formula> paramTerms = transformParamDecls(expr.getParamDecls());
         final BooleanFormula opTerm = (BooleanFormula) toTerm(expr.getOp());
         final BooleanFormula result = quantifiedFormulaManager.exists(paramTerms, opTerm);
         env.pop();
+        quantifierScopes--;
         return result;
     }
 
     private Formula transformForall(final ForallExpr expr) {
         env.push();
+        quantifierScopes++;
         final List<Formula> paramTerms = transformParamDecls(expr.getParamDecls());
         final BooleanFormula opTerm = (BooleanFormula) toTerm(expr.getOp());
         final BooleanFormula result = quantifiedFormulaManager.forall(paramTerms, opTerm);
         env.pop();
+        quantifierScopes--;
         return result;
     }
 
@@ -692,6 +678,11 @@ final class JavaSMTExprTransformer {
         return rationalFormulaManager.sum(List.of((IntegerFormula) toTerm(expr.getOp())));
     }
 
+    private Formula transformIntToBv(final IntToBvExpr expr) {
+        return bitvectorFormulaManager.makeBitvector(
+                expr.getSize(), (IntegerFormula) toTerm(expr.getOp()));
+    }
+
     private Formula transformBvLit(final BvLitExpr expr) {
         return bitvectorFormulaManager.makeBitvector(
                 expr.getType().getSize(), BvUtils.neutralBvLitExprToBigInteger(expr));
@@ -759,6 +750,11 @@ final class JavaSMTExprTransformer {
         return toTerm(expr.getOp());
     }
 
+    private Formula transformBvToInt(final BvToIntExpr expr) {
+        return bitvectorFormulaManager.toIntegerFormula(
+                (BitvectorFormula) toTerm(expr.getOp()), expr.isSigned());
+    }
+
     private Formula transformBvSignChange(final BvSignChangeExpr expr) {
         return (BitvectorFormula) toTerm(expr.getOp());
     }
@@ -795,21 +791,21 @@ final class JavaSMTExprTransformer {
         final BitvectorFormula leftOpTerm = (BitvectorFormula) toTerm(expr.getLeftOp());
         final BitvectorFormula rightOpTerm = (BitvectorFormula) toTerm(expr.getRightOp());
 
-        return bitvectorFormulaManager.smod(leftOpTerm, rightOpTerm);
+        return bitvectorFormulaManager.smodulo(leftOpTerm, rightOpTerm);
     }
 
     private Formula transformBvURem(final BvURemExpr expr) {
         final BitvectorFormula leftOpTerm = (BitvectorFormula) toTerm(expr.getLeftOp());
         final BitvectorFormula rightOpTerm = (BitvectorFormula) toTerm(expr.getRightOp());
 
-        return bitvectorFormulaManager.rem(leftOpTerm, rightOpTerm, false);
+        return bitvectorFormulaManager.remainder(leftOpTerm, rightOpTerm, false);
     }
 
     private Formula transformBvSRem(final BvSRemExpr expr) {
         final BitvectorFormula leftOpTerm = (BitvectorFormula) toTerm(expr.getLeftOp());
         final BitvectorFormula rightOpTerm = (BitvectorFormula) toTerm(expr.getRightOp());
 
-        return bitvectorFormulaManager.rem(leftOpTerm, rightOpTerm, true);
+        return bitvectorFormulaManager.remainder(leftOpTerm, rightOpTerm, true);
     }
 
     private Formula transformBvAnd(final BvAndExpr expr) {
@@ -944,8 +940,8 @@ final class JavaSMTExprTransformer {
         return floatingPointFormulaManager.makeNumber(
                 BvUtils.neutralBvLitExprToBigInteger(expr.getExponent()),
                 BvUtils.neutralBvLitExprToBigInteger(expr.getSignificand()),
-                expr.getHidden(),
-                FloatingPointType.getFloatingPointType(
+                FloatingPointNumber.Sign.of(expr.getHidden()),
+                FormulaType.getFloatingPointTypeFromSizesWithoutHiddenBit(
                         expr.getType().getExponent(), expr.getType().getSignificand() - 1));
     }
 
@@ -993,6 +989,11 @@ final class JavaSMTExprTransformer {
     private Formula transformFpIsInfinite(final FpIsInfiniteExpr expr) {
         final FloatingPointFormula opTerm = (FloatingPointFormula) toTerm(expr.getOp());
         return floatingPointFormulaManager.isInfinity(opTerm);
+    }
+
+    private Formula transformFpIsZero(final FpIsZeroExpr expr) {
+        final FloatingPointFormula opTerm = (FloatingPointFormula) toTerm(expr.getOp());
+        return floatingPointFormulaManager.isZero(opTerm);
     }
 
     private Formula transformFpSqrt(final FpSqrtExpr expr) {
@@ -1111,7 +1112,7 @@ final class JavaSMTExprTransformer {
     private Formula transformFpFromBv(final FpFromBvExpr expr) {
         final BitvectorFormula val = (BitvectorFormula) toTerm(expr.getOp());
         final FloatingPointType fpSort =
-                FloatingPointType.getFloatingPointType(
+                FormulaType.getFloatingPointTypeFromSizesWithoutHiddenBit(
                         expr.getFpType().getExponent(), expr.getFpType().getSignificand() - 1);
         return floatingPointFormulaManager.castFrom(val, expr.isSigned(), fpSort);
     }
@@ -1132,13 +1133,30 @@ final class JavaSMTExprTransformer {
                 roundingMode);
     }
 
+    private Formula transformFpToIeeeBv(final FpToIeeeBvExpr expr) {
+        // The raw encoding, not a numeric cast -- toIeeeBitvector, no rounding mode.
+        final FloatingPointFormula op = (FloatingPointFormula) toTerm(expr.getOp());
+        return floatingPointFormulaManager.toIeeeBitvector(op);
+    }
+
+    private Formula transformFpFromIeeeBv(final FpFromIeeeBvExpr expr) {
+        // fromIeeeBitvector is the bit reinterpretation; castFrom (used by transformFpFromBv)
+        // would instead round the integer value.
+        final BitvectorFormula val = (BitvectorFormula) toTerm(expr.getOp());
+        final FloatingPointType fpSort =
+                FormulaType.getFloatingPointTypeFromSizesWithoutHiddenBit(
+                        expr.getFpType().getExponent(), expr.getFpType().getSignificand() - 1);
+        return floatingPointFormulaManager.fromIeeeBitvector(val, fpSort);
+    }
+
     private Formula transformFpToFp(final FpToFpExpr expr) {
         final FloatingPointFormula op = (FloatingPointFormula) toTerm(expr.getOp());
 
         return floatingPointFormulaManager.castTo(
                 op,
                 true, // ignored
-                FloatingPointType.getFloatingPointType(expr.getExpBits(), expr.getSignBits() - 1),
+                FormulaType.getFloatingPointTypeFromSizesWithoutHiddenBit(
+                        expr.getExpBits(), expr.getSignBits() - 1),
                 transformFpRoundingMode(expr.getRoundingMode()));
     }
 
@@ -1175,7 +1193,7 @@ final class JavaSMTExprTransformer {
                 (FormulaType<TE>) transformer.toSort(expr.getType().getElemType());
         final FormulaType<TI> indexType =
                 (FormulaType<TI>) transformer.toSort(expr.getType().getIndexType());
-        var arr = arrayFormulaManager.makeArray(elseElem, indexType, elemType);
+        var arr = arrayFormulaManager.makeArray(indexType, elemType, elseElem);
         for (Tuple2<? extends LitExpr<?>, ? extends LitExpr<?>> element : expr.getElements()) {
             final TI index = (TI) toTerm(element.get1());
             final TE elem = (TE) toTerm(element.get2());
@@ -1195,7 +1213,7 @@ final class JavaSMTExprTransformer {
                 (FormulaType<TE>) transformer.toSort(expr.getType().getElemType());
         final FormulaType<TI> indexType =
                 (FormulaType<TI>) transformer.toSort(expr.getType().getIndexType());
-        var arr = arrayFormulaManager.makeArray(elseElem, indexType, elemType);
+        var arr = arrayFormulaManager.makeArray(indexType, elemType, elseElem);
         for (Tuple2<? extends Expr<?>, ? extends Expr<?>> element : expr.getElements()) {
             final TI index = (TI) toTerm(element.get1());
             final TE elem = (TE) toTerm(element.get2());
@@ -1237,6 +1255,28 @@ final class JavaSMTExprTransformer {
             throw new UnsupportedOperationException(
                     "Higher order functions are not supported: " + func);
         }
+    }
+
+    /**
+     * An uninterpreted function per function and sort: one name may not carry two signatures, so
+     * the sort is part of the name ({@code fpmath.exp-8-24}).
+     */
+    private Formula transformFpMathFunc(final FpMathFuncExpr expr) {
+        final var type = expr.getType();
+        final Formula opTerm = toTerm(expr.getOp());
+        final var sort = transformer.toSort(type);
+        final var funcDecl =
+                context.getFormulaManager()
+                        .getUFManager()
+                        .declareUF(
+                                "%s-%d-%d"
+                                        .formatted(
+                                                expr.getOperatorLabel(),
+                                                type.getExponent(),
+                                                type.getSignificand()),
+                                sort,
+                                List.of(sort));
+        return context.getFormulaManager().getUFManager().callUF(funcDecl, opTerm);
     }
 
     private Formula transformDereference(final Dereference<?, ?, ?> expr) {
@@ -1288,5 +1328,6 @@ final class JavaSMTExprTransformer {
 
     public void reset() {
         exprToTerm.invalidateAll();
+        transforming.clear();
     }
 }

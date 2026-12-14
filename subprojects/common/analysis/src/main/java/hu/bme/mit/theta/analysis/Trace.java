@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,26 +15,28 @@
  */
 package hu.bme.mit.theta.analysis;
 
-import static com.google.common.base.Preconditions.checkArgument;
-import static com.google.common.base.Preconditions.checkElementIndex;
-import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.*;
 
 import com.google.common.collect.ImmutableList;
 import hu.bme.mit.theta.common.LispStringBuilder;
 import hu.bme.mit.theta.common.Utils;
+import java.util.Collections;
 import java.util.List;
 
 /**
  * Represents an immutable, alternating trace in the form of a (State, Action, State, ..., State,
  * Action, State) sequence. A trace always contains at least one state and the number of actions is
  * one less than the number of states.
+ *
+ * <p>Subclasses may carry hints about the path, such as values a backend found. A derived trace
+ * (e.g. {@link #reverse()}) is a plain trace without them.
  */
-public final class Trace<S, A> implements Cex {
+public class Trace<S, A> implements Cex {
 
     private final ImmutableList<S> states;
     private final ImmutableList<A> actions;
 
-    private Trace(final List<? extends S> states, final List<? extends A> actions) {
+    protected Trace(final List<? extends S> states, final List<? extends A> actions) {
         checkNotNull(states);
         checkNotNull(actions);
         checkArgument(!states.isEmpty(), "A trace must contain at least one state.");
@@ -50,6 +52,18 @@ public final class Trace<S, A> implements Cex {
     public static <S, A> Trace<S, A> of(
             final List<? extends S> states, final List<? extends A> actions) {
         return new Trace<>(states, actions);
+    }
+
+    /**
+     * Creates a trace with the given states and a single action that is repeated between each
+     * states.
+     *
+     * @param states List of states
+     * @param action Action to be repeated
+     * @return Trace with the given states and repeated action
+     */
+    public static <S, A> Trace<S, A> of(final List<? extends S> states, final A action) {
+        return new Trace<>(states, Collections.nCopies(states.size() - 1, action));
     }
 
     /** Gets the length of the trace, which is the number of actions. */

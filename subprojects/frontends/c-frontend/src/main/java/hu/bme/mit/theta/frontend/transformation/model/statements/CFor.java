@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@ package hu.bme.mit.theta.frontend.transformation.model.statements;
 
 import hu.bme.mit.theta.frontend.ParseContext;
 
-public class CFor extends CStatement {
+public class CFor extends CLoop {
 
     private final CStatement body;
     private final CStatement init;
@@ -32,15 +32,20 @@ public class CFor extends CStatement {
             ParseContext parseContext) {
         super(parseContext);
         this.body = body;
+        if (body != null) body.setParent(this);
         this.init = init;
+        if (init != null) init.setParent(this);
         this.guard = guard;
+        if (guard != null) guard.setParent(this);
         this.increment = increment;
+        if (increment != null) increment.setParent(this);
     }
 
     public CStatement getIncrement() {
         return increment;
     }
 
+    @Override
     public CStatement getGuard() {
         return guard;
     }
@@ -49,6 +54,7 @@ public class CFor extends CStatement {
         return init;
     }
 
+    @Override
     public CStatement getBody() {
         return body;
     }

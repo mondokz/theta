@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,21 +17,16 @@ package hu.bme.mit.theta.xsts.analysis;
 
 import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Geq;
 import static hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Leq;
-import static hu.bme.mit.theta.core.type.booltype.BoolExprs.And;
+import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
 import static hu.bme.mit.theta.xsts.analysis.util.RandomXstsKt.generateXsts;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.koloboke.collect.map.hash.HashObjObjMaps;
 import hu.bme.mit.delta.collections.RecursiveIntObjCursor;
-import hu.bme.mit.delta.java.mdd.JavaMddFactory;
-import hu.bme.mit.delta.java.mdd.MddGraph;
-import hu.bme.mit.delta.java.mdd.MddHandle;
-import hu.bme.mit.delta.java.mdd.MddToStructuralTransformer;
-import hu.bme.mit.delta.java.mdd.MddVariableOrder;
-import hu.bme.mit.delta.mdd.MddVariableDescriptor;
-import hu.bme.mit.theta.analysis.algorithm.mdd.expressionnode.ExprLatticeDefinition;
-import hu.bme.mit.theta.analysis.algorithm.mdd.expressionnode.MddExpressionTemplate;
+import hu.bme.mit.delta.java.mdd.*;
+import hu.bme.mit.theta.analysis.algorithm.mdd.node.expression.ExprLatticeDefinition;
+import hu.bme.mit.theta.analysis.algorithm.mdd.node.expression.MddExpressionTemplate;
 import hu.bme.mit.theta.core.decl.Decl;
 import hu.bme.mit.theta.core.type.DomainSize;
 import hu.bme.mit.theta.core.type.Expr;
@@ -41,35 +36,29 @@ import hu.bme.mit.theta.core.utils.StmtUtils;
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory;
 import hu.bme.mit.theta.solver.SolverPool;
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
-import java.util.Random;
+import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-@RunWith(value = org.junit.runners.Parameterized.class)
 public class XstsMddStructuralSymbolicComparisonTest {
 
     private static final int iterations = 5;
     private static final int upperbound = 5;
-
-    @Parameterized.Parameter(value = 0)
     public int seed;
 
-    @Parameterized.Parameters(name = "{index}: {0}")
     public static List<Object[]> data() {
         return IntStream.range(0, iterations)
                 .mapToObj(i -> new Object[] {i})
                 .collect(Collectors.toList());
     }
 
-    @Test
-    public void test() throws Exception {
+    @MethodSource("data")
+    @ParameterizedTest(name = "{index}: {0}")
+    public void test(int seed) throws Exception {
+
+        initXstsMddStructuralSymbolicComparisonTest(seed);
 
         try (var pool = new SolverPool(Z3LegacySolverFactory.getInstance())) {
             var xsts = generateXsts(seed);
@@ -165,7 +154,7 @@ public class XstsMddStructuralSymbolicComparisonTest {
             MddHandle node,
             int level,
             Map<MddHandle, Long> cache,
-            RecursiveIntObjCursor<? extends MddHandle> cursor) {
+            RecursiveIntObjCursor<? extends hu.bme.mit.delta.mdd.MddHandle> cursor) {
         Long cached = (Long) cache.getOrDefault(node, null);
         if (cached != null) {
             return cached;
@@ -180,7 +169,9 @@ public class XstsMddStructuralSymbolicComparisonTest {
 
             while (cursor.moveNext()) {
                 try (var valueCursor = cursor.valueCursor()) {
-                    Long res = calculateNonzeroCount(cursor.value(), level - 1, cache, valueCursor);
+                    Long res =
+                            calculateNonzeroCount(
+                                    (MddHandle) cursor.value(), level - 1, cache, valueCursor);
                     if (res == null) {
                         return null;
                     }
@@ -192,5 +183,9 @@ public class XstsMddStructuralSymbolicComparisonTest {
             cache.put(node, lRet);
             return lRet;
         }
+    }
+
+    public void initXstsMddStructuralSymbolicComparisonTest(int seed) {
+        this.seed = seed;
     }
 }

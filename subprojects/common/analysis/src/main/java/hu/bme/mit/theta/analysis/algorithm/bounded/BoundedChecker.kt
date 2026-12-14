@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -16,21 +16,24 @@
 package hu.bme.mit.theta.analysis.algorithm.bounded
 
 import hu.bme.mit.theta.analysis.Trace
-import hu.bme.mit.theta.analysis.algorithm.EmptyProof
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult
+import hu.bme.mit.theta.analysis.expl.ExplState
 import hu.bme.mit.theta.analysis.expr.ExprAction
-import hu.bme.mit.theta.analysis.expr.ExprState
+import hu.bme.mit.theta.analysis.pred.PredState
 import hu.bme.mit.theta.analysis.unit.UnitPrec
 import hu.bme.mit.theta.common.logging.Logger
+import hu.bme.mit.theta.core.decl.Decls.Var
 import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
-import hu.bme.mit.theta.core.type.booltype.BoolExprs.*
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.*
+import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.PathUtils
 import hu.bme.mit.theta.core.utils.indexings.VarIndexing
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory
+import hu.bme.mit.theta.core.utils.reprEq
 import hu.bme.mit.theta.solver.ItpSolver
 import hu.bme.mit.theta.solver.Solver
 import hu.bme.mit.theta.solver.utils.WithPushPop
@@ -53,13 +56,9 @@ import java.util.*
  * @param imcEnabled A function determining whether IMC is enabled. Can be different per-iteration.
  * @param indSolver The solver for induction checking in KIND.
  * @param kindEnabled A function determining whether k-induction (KIND) is enabled.
- * @param valToState A function mapping valuations to expression states, used to construct a
- *   counterexample.
- * @param biValToAction A function mapping pairs of valuations to statements, used to construct a
- *   counterexample.
  * @param logger The logger for logging.
  */
-class BoundedChecker<S : ExprState, A : ExprAction>
+class BoundedChecker
 @JvmOverloads
 constructor(
   private val monolithicExpr: MonolithicExpr,
@@ -71,16 +70,15 @@ constructor(
   private val imcEnabled: (Int) -> Boolean = { itpSolver != null },
   private val indSolver: Solver? = null,
   private val kindEnabled: (Int) -> Boolean = { indSolver != null },
-  private val valToState: (Valuation) -> S,
-  private val biValToAction: (Valuation, Valuation) -> A,
   private val logger: Logger,
-) : SafetyChecker<EmptyProof, Trace<S, A>, UnitPrec> {
+  private val needProof: Boolean = false,
+) : SafetyChecker<PredState, Trace<ExplState, ExprAction>, UnitPrec> {
 
   private val vars = monolithicExpr.vars
   private val unfoldedInitExpr =
     PathUtils.unfold(monolithicExpr.initExpr, VarIndexingFactory.indexing(0))
   private val unfoldedPropExpr = { i: VarIndexing -> PathUtils.unfold(monolithicExpr.propExpr, i) }
-  private val indices = mutableListOf(monolithicExpr.initOffsetIndex)
+  private val indices = mutableListOf(VarIndexingFactory.indexing(0))
   private val exprs = mutableListOf<Expr<BoolType>>()
   private var kindLastIterLookup = 0
   private var iteration = 0
@@ -91,7 +89,7 @@ constructor(
     check(itpSolver != indSolver || itpSolver == null) { "Use distinct solvers for IMC and KInd!" }
   }
 
-  override fun check(prec: UnitPrec?): SafetyResult<EmptyProof, Trace<S, A>> {
+  override fun check(prec: UnitPrec?): SafetyResult<PredState, Trace<ExplState, ExprAction>> {
 
     iteration = 0
 
@@ -101,6 +99,15 @@ constructor(
     while (!shouldGiveUp(iteration)) {
       iteration++
       logger.write(Logger.Level.MAINSTEP, "Starting iteration $iteration\n")
+      if (!kindEnabled(iteration) && imcEnabled(iteration) && bmcEnabled()) {
+        logger.writeln(
+          Logger.Level.INFO,
+          "BMC and IMC together are inefficient; IMC includes BMC as a substep.",
+        )
+      }
+      check((!kindEnabled(iteration)) || bmcEnabled()) {
+        "K-Induction needs BMC as an external substep."
+      }
 
       exprs.add(PathUtils.unfold(monolithicExpr.transExpr, indices.last()))
 
@@ -108,7 +115,6 @@ constructor(
 
       if (isBmcEnabled) {
         bmc()?.let {
-          logger.write(Logger.Level.RESULT, "%s%n", it)
           return it
         }
       }
@@ -118,7 +124,6 @@ constructor(
           error("Bad configuration: induction check should always be preceded by a BMC/SAT check")
         }
         kind()?.let {
-          logger.write(Logger.Level.RESULT, "%s%n", it)
           return it
         }
         kindLastIterLookup = iteration
@@ -126,36 +131,57 @@ constructor(
 
       if (imcEnabled(iteration)) {
         itp()?.let {
-          logger.write(Logger.Level.RESULT, "%s%n", it)
           return it
         }
       }
     }
-    return SafetyResult.unknown(BoundedStatistics(iteration))
+    return SafetyResult.unknown(PredState.of(extractProof()), BoundedStatistics(iteration))
   }
 
-  private fun bmc(): SafetyResult<EmptyProof, Trace<S, A>>? {
+  private fun bmc(): SafetyResult<PredState, Trace<ExplState, ExprAction>>? {
     val bmcSolver = this.bmcSolver!!
     logger.write(Logger.Level.MAINSTEP, "\tStarting BMC\n")
+
+    if (iteration == 1) {
+      WithPushPop(bmcSolver).use {
+        bmcSolver.add(Not(unfoldedPropExpr(indices.first())))
+
+        if (bmcSolver.check().isSat) {
+          val trace = getTrace(bmcSolver.model)
+          logger.write(
+            Logger.Level.MAINSTEP,
+            "CeX found in the initial state (length ${trace.length()})\n",
+          )
+          return SafetyResult.unsafe(
+            trace,
+            PredState.of(extractProof()),
+            BoundedStatistics(iteration),
+          )
+        }
+      }
+    }
 
     bmcSolver.add(exprs.last())
 
     if (lfPathOnly()) { // indices contains currIndex as last()
+      val loopfree = LinkedList<Expr<BoolType>>()
       for (indexing in indices) {
         if (indexing != indices.last()) {
           val allVarsSame =
             And(
               vars.map {
-                Eq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
+                reprEq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
               }
             )
-          bmcSolver.add(Not(allVarsSame))
+          loopfree += Not(allVarsSame)
         }
       }
+      bmcSolver.add(loopfree)
 
       if (bmcSolver.check().isUnsat) {
         logger.write(Logger.Level.MAINSTEP, "Safety proven in BMC step\n")
-        return SafetyResult.safe(EmptyProof.getInstance(), BoundedStatistics(iteration))
+        val proof = extractProof()
+        return SafetyResult.safe(PredState.of(proof), BoundedStatistics(iteration))
       }
     }
 
@@ -165,32 +191,52 @@ constructor(
       if (bmcSolver.check().isSat) {
         val trace = getTrace(bmcSolver.model)
         logger.write(Logger.Level.MAINSTEP, "CeX found in BMC step (length ${trace.length()})\n")
-        SafetyResult.unsafe(trace, EmptyProof.getInstance(), BoundedStatistics(iteration))
+        SafetyResult.unsafe(trace, PredState.of(extractProof()), BoundedStatistics(iteration))
       } else null
     }
   }
 
-  private fun kind(): SafetyResult<EmptyProof, Trace<S, A>>? {
+  private fun kind(): SafetyResult<PredState, Trace<ExplState, ExprAction>>? {
     val indSolver = this.indSolver!!
 
     logger.write(Logger.Level.MAINSTEP, "\tStarting k-induction\n")
 
     exprs.subList(kindLastIterLookup, exprs.size).forEach { indSolver.add(it) }
+    val allSafe = LinkedList<Expr<BoolType>>()
     indices.subList(kindLastIterLookup, indices.size - 1).forEach {
-      indSolver.add(unfoldedPropExpr(it))
+      allSafe.add(unfoldedPropExpr(it))
     }
+    indSolver.add(allSafe)
 
     return WithPushPop(indSolver).use {
       indSolver.add(Not(unfoldedPropExpr(indices.last())))
 
       if (indSolver.check().isUnsat) {
         logger.write(Logger.Level.MAINSTEP, "Safety proven in k-induction step\n")
-        SafetyResult.safe(EmptyProof.getInstance(), BoundedStatistics(iteration))
+        val proof =
+          if (needProof) {
+            val bmc = And(exprs + unfoldedInitExpr)
+            val kindExprs = LinkedList<Expr<BoolType>>()
+            val kindIndices =
+              LinkedList(listOf(indices.last().add(monolithicExpr.transOffsetIndex)))
+            for (i in (0 until iteration)) {
+              kindExprs.add(PathUtils.unfold(monolithicExpr.transExpr, kindIndices.last()))
+              kindExprs.add(PathUtils.unfold(monolithicExpr.propExpr, kindIndices.last()))
+              kindIndices.add(kindIndices.last().add(monolithicExpr.transOffsetIndex))
+            }
+            val ind = And(kindExprs + unfoldedPropExpr(kindIndices.last()))
+            extractModel(And(bmc, ind), indices + kindIndices)
+          } else {
+
+            True()
+          }
+
+        SafetyResult.safe(PredState.of(proof), BoundedStatistics(iteration))
       } else null
     }
   }
 
-  private fun itp(): SafetyResult<EmptyProof, Trace<S, A>>? {
+  private fun itp(): SafetyResult<PredState, Trace<ExplState, ExprAction>>? {
     val itpSolver = this.itpSolver!!
     logger.write(Logger.Level.MAINSTEP, "\tStarting IMC\n")
 
@@ -200,6 +246,26 @@ constructor(
     val b = itpSolver.createMarker()
     val pattern = itpSolver.createBinPattern(a, b)
 
+    if (iteration == 1) {
+      WithPushPop(itpSolver).use {
+        itpSolver.add(a, unfoldedInitExpr)
+        itpSolver.add(a, Not(unfoldedPropExpr(indices.first())))
+
+        if (itpSolver.check().isSat) {
+          val trace = getTrace(itpSolver.model)
+          logger.write(
+            Logger.Level.MAINSTEP,
+            "CeX found in the initial state (length ${trace.length()})\n",
+          )
+          return SafetyResult.unsafe(
+            trace,
+            PredState.of(extractProof()),
+            BoundedStatistics(iteration),
+          )
+        }
+      }
+    }
+
     itpSolver.push()
 
     itpSolver.add(a, unfoldedInitExpr)
@@ -208,23 +274,26 @@ constructor(
 
     if (lfPathOnly()) { // indices contains currIndex as last()
       itpSolver.push()
+      val loopfree = LinkedList<Expr<BoolType>>()
       for (indexing in indices) {
         if (indexing != indices.last()) {
           val allVarsSame =
             And(
               vars.map {
-                Eq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
+                reprEq(PathUtils.unfold(it.ref, indexing), PathUtils.unfold(it.ref, indices.last()))
               }
             )
-          itpSolver.add(a, Not(allVarsSame))
+          loopfree.add(Not(allVarsSame))
         }
       }
+      itpSolver.add(a, loopfree)
 
       if (itpSolver.check().isUnsat) {
         itpSolver.pop()
         itpSolver.pop()
         logger.write(Logger.Level.MAINSTEP, "Safety proven in IMC/BMC step\n")
-        return SafetyResult.safe(EmptyProof.getInstance(), BoundedStatistics(iteration))
+        val proof = extractProof()
+        return SafetyResult.safe(PredState.of(proof), BoundedStatistics(iteration))
       }
       itpSolver.pop()
     }
@@ -238,7 +307,7 @@ constructor(
       logger.write(Logger.Level.MAINSTEP, "CeX found in IMC/BMC step (length ${trace.length()})\n")
       itpSolver.pop()
       itpSolver.pop()
-      return SafetyResult.unsafe(trace, EmptyProof.getInstance(), BoundedStatistics(iteration))
+      return SafetyResult.unsafe(trace, PredState.of(extractProof()), BoundedStatistics(iteration))
     }
 
     var img = unfoldedInitExpr
@@ -256,7 +325,10 @@ constructor(
         logger.write(Logger.Level.MAINSTEP, "Safety proven in IMC step\n")
         itpSolver.pop()
         itpSolver.pop()
-        return SafetyResult.safe(EmptyProof.getInstance(), BoundedStatistics(iteration))
+        return SafetyResult.safe(
+          PredState.of(PathUtils.foldin(img, indices[0])),
+          BoundedStatistics(iteration),
+        )
       }
       itpSolver.pop()
       img = Or(img, itpFormula)
@@ -273,18 +345,51 @@ constructor(
     return null
   }
 
-  private fun getTrace(model: Valuation): Trace<S, A> {
-    val stateList = LinkedList<S>()
-    val actionList = LinkedList<A>()
+  private fun extractProof(): Expr<BoolType>? =
+    if (needProof) {
+      // we enumerate all states explored by previous iteration of BMC
+      val expr =
+        And(
+          exprs.subList(0, exprs.size - 1) +
+            //                  loopfree.subList(0, loopfree.size - 1) +
+            unfoldedInitExpr
+        )
+      extractModel(expr, indices.subList(0, indices.size - 1))
+    } else {
+      True()
+    }
+
+  private fun getTrace(model: Valuation): Trace<ExplState, ExprAction> {
+    val stateList = LinkedList<ExplState>()
+    val actionList = LinkedList<ExprAction>()
     var lastValuation: Valuation? = null
     for (i in indices) {
       val valuation = PathUtils.extractValuation(model, i, vars)
-      stateList.add(valToState(valuation))
+      stateList.add(ExplState.of(valuation))
       if (lastValuation != null) {
-        actionList.add(biValToAction(lastValuation, valuation))
+        actionList.add(monolithicExpr.action())
       }
       lastValuation = valuation
     }
     return Trace.of(stateList, actionList)
+  }
+
+  private fun extractModel(
+    expr: Expr<BoolType>,
+    indices: List<VarIndexing> = this.indices,
+  ): Expr<BoolType> {
+    val consts = ExprUtils.getIndexedConstants(expr)
+    val map = consts.associateWith { Var(it.name, it.type) }
+    val variants =
+      Or(
+        indices.map {
+          And(
+            consts
+              .filter { f -> it.get(f.varDecl) == f.index }
+              .map { reprEq(it.varDecl.ref, map[it]!!.ref) }
+          )
+        }
+      )
+    return And(ExprUtils.changeDecls(expr, map), variants)
   }
 }

@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,20 +17,20 @@ package hu.bme.mit.theta.c2xcfa
 
 import hu.bme.mit.theta.common.logging.NullLogger
 import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.RequiresByteAddressedMemoryException
+import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.ArithmeticType
+import hu.bme.mit.theta.frontend.transformation.ArchitectureConfig.MemoryModelType
+import hu.bme.mit.theta.xcfa.ErrorDetection
+import hu.bme.mit.theta.xcfa.XcfaProperty
 import java.io.IOException
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.junit.runners.Parameterized
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 
-@RunWith(Parameterized::class)
 class TestFrontendXcfaBuilder {
-
-  @Parameterized.Parameter(0) lateinit var filepath: String
 
   companion object {
 
     @JvmStatic
-    @Parameterized.Parameters
     fun data(): Collection<Array<Any>> {
       return listOf(
         arrayOf("/00assignment.c"),
@@ -57,25 +57,55 @@ class TestFrontendXcfaBuilder {
         arrayOf("/21namecollision.c"),
         arrayOf("/22nondet.c"),
         arrayOf("/23exotic.c"),
+        arrayOf("/24initializer.c"),
+        arrayOf("/25enum.c"),
+        arrayOf("/27selfrefstruct.c"),
+        arrayOf("/28heapstruct.c"),
+        arrayOf("/29builtins.c"),
       )
     }
   }
 
-  @Test
+  private val property = XcfaProperty(ErrorDetection.ERROR_LOCATION)
+
+  @ParameterizedTest
+  @MethodSource("data")
   @Throws(IOException::class)
-  fun testReachability() {
-
-    val stream = javaClass.getResourceAsStream(filepath)
-
-    getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance())
+  fun testReachability(filepath: String) {
+    build(filepath)
   }
 
-  @Test
+  @ParameterizedTest
+  @MethodSource("data")
   @Throws(IOException::class)
-  fun testOverflow() {
+  fun testOverflow(filepath: String) {
+    build(filepath)
+  }
 
-    val stream = javaClass.getResourceAsStream(filepath)
-
-    getXcfaFromC(stream!!, ParseContext(), false, true, NullLogger.getInstance())
+  /**
+   * Builds under the default memory model and, like the CLI, rebuilds under `bytes` when the
+   * program needs byte-addressed memory (e.g. `10ptr.c` views an int through a char pointer).
+   */
+  private fun build(filepath: String) {
+    try {
+      getXcfaFromC(
+        javaClass.getResourceAsStream(filepath)!!,
+        ParseContext(),
+        false,
+        property,
+        NullLogger.getInstance(),
+      )
+    } catch (e: RequiresByteAddressedMemoryException) {
+      val parseContext = ParseContext()
+      parseContext.arithmetic = ArithmeticType.bitvector
+      parseContext.memoryModel = MemoryModelType.bytes
+      getXcfaFromC(
+        javaClass.getResourceAsStream(filepath)!!,
+        parseContext,
+        false,
+        property,
+        NullLogger.getInstance(),
+      )
+    }
   }
 }

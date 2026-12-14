@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -28,15 +28,19 @@ import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.utils.SolverUtils;
 import java.util.stream.Stream;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class SolverUtilsTest {
+
+    protected SolverFactory solverFactory() {
+        return Z3SolverFactory.getInstance();
+    }
 
     @Test
     public void testModels() {
         // Arrange
-        final SolverFactory factory = Z3SolverFactory.getInstance();
+        final SolverFactory factory = solverFactory();
 
         final ConstDecl<IntType> cx = Const("x", Int());
         final ConstDecl<IntType> cy = Const("y", Int());
@@ -46,6 +50,7 @@ public class SolverUtilsTest {
         final Stream<Valuation> models = SolverUtils.models(factory, expr);
 
         // Act
-        models.limit(5).forEach(m -> Assert.assertTrue(((BoolLitExpr) (expr.eval(m))).getValue()));
+        models.limit(5)
+                .forEach(m -> Assertions.assertTrue(((BoolLitExpr) (expr.eval(m))).getValue()));
     }
 }

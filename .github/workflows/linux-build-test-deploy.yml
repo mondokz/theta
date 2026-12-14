@@ -3,6 +3,7 @@ on:
   push:
   pull_request:
     types: [opened, synchronize, reopened]
+  merge_group:
   workflow_dispatch:
     inputs:
       message:
@@ -17,13 +18,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check-release:
+    runs-on: ubuntu-24.04
+    outputs:
+      is-release: ${{ steps.check.outputs.is-release }}
+      message: ${{ steps.check.outputs.message }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
+      - name: Determine if this is a release trigger
+        id: check
+        uses: ./.github/actions/check-release
+        with:
+          workflow-message: ${{ inputs.message }}
+          pr-title: ${{ github.event.pull_request.title }}
+          pr-body: ${{ github.event.pull_request.body }}
+
+
   build:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Build
-        uses: ./.github/actions/build-action
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Gradle build (no tests)
+        uses: ./.github/actions/cache-build
+        with:
+          arguments: build -x test
       - name: Upload JARs
         uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v3.1.2
         with:
@@ -49,21 +74,53 @@ jobs:
   test-benchexec:
     strategy:
       matrix:
-        rundef:
-          - SV-COMP25_unreach-call
-          - SV-COMP25_no-data-race
-          - SV-COMP25_valid-memcleanup
-          - SV-COMP25_valid-memsafety
-          - SV-COMP25_no-overflow
-          - SV-COMP25_termination
-        portfolio: [CEGAR, BOUNDED, HORN]
         include:
-          - tool: Theta_SV-COMP
-            portfolio: CEGAR
-          - tool: EmergenTheta_SV-COMP
-            portfolio: BOUNDED
-          - tool: Thorn_SV-COMP
-            portfolio: HORN
+          # software
+          - tool: Theta-svcomp
+            config: "--svcomp --portfolio STABLE --loglevel RESULT"
+            name: SV-COMP_Portfolio_Stable
+            input_type: software
+          - tool: EmergenTheta-svcomp
+            config: "--svcomp --portfolio EMERGENT --loglevel RESULT"
+            name: SV-COMP_Portfolio_Emergent
+            input_type: software
+          - tool: SymbolicTheta-svcomp
+            config: "--svcomp --portfolio SYMBOLIC --loglevel RESULT"
+            name: SV-COMP_Portfolio_Symbolic
+            input_type: software
+          - tool: Thorn-svcomp
+            config: "--svcomp --portfolio HORN --loglevel RESULT"
+            name: SV-COMP_Portfolio_Horn
+            input_type: software
+          # chc
+          - tool: Theta-chccomp
+            config: "--backend PORTFOLIO --portfolio CHC-COMP --print-model --loglevel RESULT"
+            name: CHC-COMP_Portfolio
+            input_type: chc
+          # hardware
+          - tool: Theta-sts
+            config: "--algorithm CEGAR"
+            name: Hardware_CEGAR
+            input_type: hardware
+          # petrinet
+          - tool: Theta-xsts
+            config: "MDD"
+            name: PetriNet_MDD
+            input_type: petrinet
+          - tool: Theta-xsts
+            config: "PN_MDD"
+            name: PetriNet_PN_MDD
+            input_type: petrinet
+          # plc
+          - tool: Theta-cfa
+            config: "--algorithm CEGAR"
+            name: PLC_CEGAR
+            input_type: plc
+          # statechart
+          - tool: Theta-xsts
+            config: "CEGAR"
+            name: Statechart_CEGAR
+            input_type: statechart
     runs-on: ubuntu-24.04
     needs: create-archives
     steps:
@@ -72,11 +129,10 @@ jobs:
       - name: Run benchexec
         uses: ./.github/actions/benchexec-test
         with:
-          rundef: ${{ matrix.rundef }}
-          portfolio: ${{ matrix.portfolio }}
+          name: ${{ matrix.name }}
+          config_options: ${{ matrix.config }}
           tool: ${{ matrix.tool }}
-          xml: ${{ contains(github.event.pull_request.labels.*.name, 'svcomp') && 'theta.xml' || 'theta-short.xml' }}
-          timeout: ${{ contains(github.event.pull_request.labels.*.name, 'svcomp') && 3600 || 900 }}
+          input_type: ${{ matrix.input_type }}
   
   collect-results:
     needs: test-benchexec
@@ -87,45 +143,180 @@ jobs:
       - name: Generate report
         uses: ./.github/actions/benchexec-report
 
-  create-spec-transformation:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Create spec-transformation
-        uses: ./.github/actions/build-spec-transformation
 
   create-archives:
     runs-on: ubuntu-24.04
-    needs: [build, create-spec-transformation]
+    needs: build
     strategy:
       matrix:
-        tool: [Theta, EmergenTheta, Thorn]
         include:
-          - tool: Theta
-            portfolio: STABLE
-          - tool: EmergenTheta
-            portfolio: EMERGENT
-          - tool: Thorn
-            portfolio: HORN
+          # xcfa-cli
+          - toolName: Theta-svcomp
+            gradleTask: buildArchiveTheta-svcomp
+          - toolName: EmergenTheta-svcomp
+            gradleTask: buildArchiveEmergenTheta-svcomp
+          - toolName: SymbolicTheta-svcomp
+            gradleTask: buildArchiveSymbolicTheta-svcomp
+          - toolName: Thorn-svcomp
+            gradleTask: buildArchiveThorn-svcomp
+          - toolName: Theta-chccomp
+            gradleTask: buildArchiveTheta-chccomp
+          # xsts-cli
+          - toolName: Theta-xsts
+            gradleTask: buildArchiveTheta-xsts
+          # sts-cli
+          - toolName: Theta-sts
+            gradleTask: buildArchiveTheta-sts
+          # cfa-cli
+          - toolName: Theta-cfa
+            gradleTask: buildArchiveTheta-cfa
+          # xta-cli
+          - toolName: Theta-xta
+            gradleTask: buildArchiveTheta-xta
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Create ${{matrix.tool}}
-        uses: ./.github/actions/build-archive
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
         with:
-          name: ${{matrix.tool}}
-          inputflag: "--portfolio ${{matrix.portfolio}}"
+          distribution: temurin
+          java-version: 21
+      - name: Build archive variant
+        uses: ./.github/actions/cache-build
+        with:
+          arguments: ${{ matrix.gradleTask }}
+      - name: Move to cwd
+        run: mv subprojects/*/*/build/distributions/${{ matrix.toolName }}.zip ${{ matrix.toolName }}.zip
+      - name: Upload archive artifact
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v3.1.2
+        with:
+          name: release-${{ matrix.toolName }}
+          path: ${{ matrix.toolName }}.zip
+          if-no-files-found: error
+
+
+  canary-test:
+    needs: create-archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v3.0.2
+        name: Get the Theta-svcomp archive
+        with:
+          name: release-Theta-svcomp
+          path: subprojects/xcfa/xcfa-cli/build/distributions/
+      # Only the files the two registries name: a full checkout is several GB, and the suite reads
+      # nothing else. `blob:none` keeps the clone metadata-only until the sparse paths are resolved.
+      - name: Fetch the referenced sv-benchmarks tasks
+        run: |
+          canaries=subprojects/xcfa/xcfa-cli/canaries/canaries.tsv
+          awk -F'\t' 'NR==1 { for (i = 1; i <= NF; i++) c[$i] = i; next }
+                      { print $c["input_file_relpath"]; print $c["property_file_relpath"] }' \
+            "$canaries" | sort -u > /tmp/sparse-paths
+          echo 'c/properties/*' >> /tmp/sparse-paths
+          git clone --filter=blob:none --no-checkout --depth 1 \
+            https://gitlab.com/sosy-lab/benchmarking/sv-benchmarks.git ../sv-benchmarks
+          cd ../sv-benchmarks
+          git sparse-checkout init --no-cone
+          git sparse-checkout set --stdin < /tmp/sparse-paths
+          git checkout
+      # The archive is already built above, so skip the task that would rebuild it; the suite
+      # unpacks the downloaded zip itself. Two invocations, so that failing fixtures do not skip the
+      # canaries (`canaryTest` depends on `fixtureTest`); the next step reports both.
+      - name: Run the canary and fixture suites
+        run: |
+          status=0
+          # The runner has 4 cores and a verdict fixture's portfolio uses more than one.
+          ./gradlew :theta-xcfa-cli:fixtureTest -x buildArchiveTheta-svcomp \
+            -Ptheta.fixture.jobs=2 || status=1
+          ./gradlew :theta-xcfa-cli:canaryTest -x buildArchiveTheta-svcomp -x fixtureTest \
+            -Ptheta.canary.jobs=2 || status=1
+          exit $status
+      - name: Report failing fixtures and canaries
+        if: failure()
+        shell: python3 {0}
+        run: |
+          import glob
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+          failed = []
+          for suite in ("fixtureTest", "canaryTest"):
+              for path in sorted(glob.glob(f"subprojects/xcfa/xcfa-cli/build/test-results/{suite}/*.xml")):
+                  for case in ET.parse(path).getroot().iter("testcase"):
+                      problem = case.find("failure")
+                      if problem is None:
+                          problem = case.find("error")
+                      if problem is not None:
+                          # The summary line and the first diagnosis line, without the exception class.
+                          message = re.sub(r"^[\w.$]+: ", "", (problem.get("message") or "?").strip())
+                          reason = " / ".join(message.splitlines()[:2])
+                          failed.append(f"[{suite}] {case.get('name')}: {reason}")
+          if failed:
+              text = f"{len(failed)} failing fixtures/canaries\n" + "\n".join(failed)
+          else:
+              text = "the suites failed without a test failure; see the step log"
+          run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+          with open("canary-comment.md", "w") as comment:
+              comment.write(f"### :x: Canary suite failures ([run]({run_url}))\n\n```\n{text}\n```\n")
+          text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=Canary suite failures::{text}")
+      - name: Comment failures on the PR
+        if: failure() && github.event_name == 'pull_request'
+        uses: thollander/actions-comment-pull-request@dadb7667129e23f12ca3925c90dc5cd7121ab57e
+        continue-on-error: true
+        with:
+          comment_tag: 'canary-failures'
+          mode: 'recreate'
+          filePath: canary-comment.md
+      # Only rewrites an earlier failure comment, so that a fixed PR does not keep a stale list.
+      - name: Mark the PR comment as passing
+        if: success() && github.event_name == 'pull_request'
+        uses: thollander/actions-comment-pull-request@dadb7667129e23f12ca3925c90dc5cd7121ab57e
+        continue-on-error: true
+        with:
+          comment_tag: 'canary-failures'
+          create_if_not_exists: false
+          message: ':white_check_mark: Canary and fixture suites pass.'
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@b4b15b8c7c6ac21ea08fcf65892d2ee8f75cf882 # v3.1.2
+        with:
+          name: CanarySuiteReport
+          path: subprojects/xcfa/xcfa-cli/build/reports/tests/
+          if-no-files-found: ignore
 
 
   javadoc:
-    needs: build
+    needs: [build, check-release]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Deploy javadoc to github-pages
-        uses: ./.github/actions/deploy-javadoc
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Generate aggregate Javadoc
+        uses: ./.github/actions/cache-build
+        with:
+          arguments: javadoc
+      - name: Deploy Javadoc
+        if: needs.check-release.outputs.is-release == 'true'
+        uses: JamesIves/github-pages-deploy-action@22a6ee251d6f13c6ab1ecb200d974f1a6feb1b8d # v4.4.2
+        with:
+          branch: gh-pages
+          folder: build/docs/javadoc
+          target-folder: javadoc
+          single-commit: true
 
   test-linux:
     strategy:
@@ -137,12 +328,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Install LLVM and Clang
-        uses: ./.github/actions/install-llvm
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
         with:
-          version: "15"
-      - name: Run tests
-        uses: ./.github/actions/test-action
+          distribution: temurin
+          java-version: 21
+      - name: Gradle test
+        uses: ./.github/actions/cache-build
+        with:
+          arguments: test
       - name: Positive outcome badge
         if: ${{ matrix.os == 'ubuntu-24.04' }}
         uses: ./.github/actions/badge-creation
@@ -162,35 +356,81 @@ jobs:
 
 
   deploy-release:
-    needs: [test-linux, create-archives]
-    if: "${{ github.event.inputs.message != '' &&  github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}"
+    needs: [create-archives, check-release]
     runs-on: ubuntu-24.04
     steps:
-      - name: Set java home to java 17
+      - name: Set java home to java 21
         run: |
-          echo "JAVA_HOME=$(echo $JAVA_HOME_17_X64)" >> $GITHUB_ENV
+          echo "JAVA_HOME=$(echo $JAVA_HOME_21_X64)" >> $GITHUB_ENV
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
       - name: Create release and deploy JARs
         uses: ./.github/actions/create-release
         with:
-          message: ${{ inputs.message }}
+          message: ${{ needs.check-release.outputs.message }}
+          dry-run: ${{ needs.check-release.outputs.is-release != 'true' }}
+
+  deploy-zenodo:
+    needs: [create-archives, check-release]
+    if: needs.check-release.outputs.is-release == 'true'
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          - tool: Theta
+            artifact: Theta-svcomp
+            record: 14194483
+          - tool: EmergenTheta
+            artifact: EmergenTheta-svcomp
+            record: 15536866
+          - tool: SymbolicTheta
+            artifact: SymbolicTheta-svcomp
+          - tool: Thorn
+            artifact: Thorn-svcomp
+            record: 14194485
+          - tool: ThetaCHC
+            artifact: Theta-chccomp
+            record: 15537027
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
+      - name: Create zenodo release and deploy tools
+        uses: ./.github/actions/zenodo-release
+        with:
+          tool: ${{ matrix.tool }}
+          artifact: ${{ matrix.artifact }}
+          prevrecord: ${{ matrix.record }}
+          token: ${{ secrets.zenodo_token }}
 
   deploy-maven:
-    # needs: test-linux
-    if: "${{ github.event.inputs.message != '' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}"
+    needs: [test-linux, check-release]
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
-      - name: Create and publish maven release 
-        uses: ./.github/actions/deploy-maven
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
         with:
-          OSSRH_PASSWORD: ${{ secrets.OSSRH_PASSWORD }}
-          OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
+          distribution: temurin
+          java-version: 21
+      - name: Publish to Maven Central (Dry Run)
+        if: needs.check-release.outputs.is-release != 'true'
+        uses: ./.github/actions/cache-build
+        env:
           PGP_KEY: ${{ secrets.PGP_KEY }}
-          PGP_KEY_ID: ${{ secrets.PGP_KEY_ID }}
           PGP_PWD: ${{ secrets.PGP_PWD }}
+        with:
+          arguments: publishToMavenLocal
+      - name: Publish to Maven Central
+        if: needs.check-release.outputs.is-release == 'true'
+        uses: ./.github/actions/cache-build
+        env:
+          OSSRH_USERNAME: ${{ secrets.OSSRH_USERNAME }}
+          OSSRH_PASSWORD: ${{ secrets.OSSRH_PASSWORD }}
+          PGP_KEY: ${{ secrets.PGP_KEY }}
+          PGP_PWD: ${{ secrets.PGP_PWD }}
+        with:
+          arguments: publishAggregationToCentralPortal
   
   test-docker:
     strategy:
@@ -198,9 +438,14 @@ jobs:
         dockerprojects: ["theta-cfa-cli", "theta-sts-cli", "theta-xsts-cli", "theta-xta-cli", "theta-xcfa-cli"]
     runs-on: ubuntu-24.04
     steps:
-      - name: Set java home to java 17
+      - name: Set java home to java 21
         run: |
-          echo "JAVA_HOME=$(echo $JAVA_HOME_17_X64)" >> $GITHUB_ENV
+          echo "JAVA_HOME=$(echo $JAVA_HOME_21_X64)" >> $GITHUB_ENV
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
       - name: Version
@@ -228,42 +473,46 @@ jobs:
           push: false
   
   deploy-docker:
-    needs: [test-linux, test-docker]
-    if: "${{ github.event.inputs.message != '' && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' }}"
+    needs: [test-linux, test-docker, check-release]
     strategy:
       matrix:
         dockerprojects: ["theta-cfa-cli", "theta-sts-cli", "theta-xsts-cli", "theta-xta-cli", "theta-xcfa-cli"]
     runs-on: ubuntu-24.04
     steps:
-      - name: Set java home to java 17
-        run: |
-          echo "JAVA_HOME=$(echo $JAVA_HOME_17_X64)" >> $GITHUB_ENV
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Version
         id: version
         run: |
           echo version=$(./gradlew properties --no-daemon --console=plain -q | grep "^version:" | awk '{printf $2}') >> $GITHUB_OUTPUT
       - name: docker-login
+        if: needs.check-release.outputs.is-release == 'true'
         uses: ./.github/actions/docker-login
         with:
           username: ${{secrets.DOCKER_USERNAME}}
           token: ${{secrets.DOCKER_TOKEN}}
       - name: docker-login-ghcr
+        if: needs.check-release.outputs.is-release == 'true'
         uses: ./.github/actions/docker-login
         with:
           registry: ghcr.io
           username: ${{github.repository_owner}}
           token: ${{secrets.GITHUB_TOKEN}}
-      - name: Build and publish docker file 
+      - name: Build and publish docker file
         uses: ./.github/actions/docker-deploy
         with:
           project: ${{ matrix.dockerprojects }}
           version: ${{ steps.version.outputs.version }}
           user-dockerhub: ftsrg
           user-ghcr: ftsrg
-          push: true
+          push: ${{ needs.check-release.outputs.is-release == 'true' }}
       - name: Docker Hub Description update
+        if: needs.check-release.outputs.is-release == 'true'
         uses: peter-evans/dockerhub-description@dc67fad7001ef9e8e3c124cb7a64e16d0a63d864
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
@@ -271,9 +520,32 @@ jobs:
           repository: ftsrg/${{ matrix.dockerprojects }}
 
   deploy-docs:
+    needs: [check-release]
     runs-on: ubuntu-24.04
+    # Only needs to push the built site to gh-pages; don't inherit the top-level write-all.
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@c85c95e3d7251135ab7dc9ce3241c5835cc595a9 # v3.5.3
+      - name: Setup Java 21
+        uses: actions/setup-java@5ffc13f4174014e2d4d4572b3d74c3fa61aeb2c2 # v3.11.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install dependencies
+        # --only-binary forces pre-built wheels, so no package's setup.py runs during install.
+        run: |
+          pip install --break-system-packages --only-binary :all: -r doc/wiki/requirements.txt
+      - name: Build docs via Gradle
+        uses: ./.github/actions/cache-build
+        with:
+          arguments: buildDocs
       - name: Deploy docs
-        uses: ./.github/actions/deploy-docs
+        if: needs.check-release.outputs.is-release == 'true'
+        uses: JamesIves/github-pages-deploy-action@22a6ee251d6f13c6ab1ecb200d974f1a6feb1b8d # v4.4.2
+        with:
+          branch: gh-pages
+          folder: build/doc/wiki
+          target-folder: wiki
+          single-commit: true

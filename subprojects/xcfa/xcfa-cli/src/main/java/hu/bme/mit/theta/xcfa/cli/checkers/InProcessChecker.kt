@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -23,24 +23,29 @@ import hu.bme.mit.theta.analysis.algorithm.EmptyProof
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult
 import hu.bme.mit.theta.common.logging.Logger
-import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
 import hu.bme.mit.theta.xcfa.cli.XcfaCli
 import hu.bme.mit.theta.xcfa.cli.params.*
 import hu.bme.mit.theta.xcfa.cli.utils.CachingFileSerializer
-import hu.bme.mit.theta.xcfa.cli.utils.getGson
-import hu.bme.mit.theta.xcfa.model.XCFA
 import java.io.File
 import java.lang.System.err
 import java.nio.ByteBuffer
+import java.nio.file.Path
 import java.util.*
 import java.util.concurrent.TimeUnit
 import kotlin.io.path.createTempDirectory
 
+/**
+ * A fresh folder inside [resultFolder] for the child process's outputs. [resultFolder] is created
+ * first, as every other writer of it does: `--output-directory` may name one that does not exist.
+ */
+internal fun createChildResultFolder(resultFolder: File): Path {
+  resultFolder.mkdirs()
+  return createTempDirectory(resultFolder.toPath())
+}
+
 class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
-  val xcfa: XCFA,
   val config: XcfaConfig<F, B>,
-  val parseContext: ParseContext,
   val logger: Logger,
 ) : SafetyChecker<EmptyProof, EmptyCex, XcfaPrec<*>> {
 
@@ -49,33 +54,24 @@ class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
   }
 
   override fun check(): SafetyResult<EmptyProof, EmptyCex> {
-    val tempDir = createTempDirectory(config.outputConfig.resultFolder.toPath())
-
-    val xcfaJson = CachingFileSerializer.serialize("xcfa.json", xcfa) { getGson(xcfa).toJson(xcfa) }
-    val parseContextJson =
-      CachingFileSerializer.serialize("parseContext.json", parseContext) {
-        getGson(xcfa).toJson(parseContext)
-      }
-
-    val processConfig =
-      config.copy(
-        inputConfig = config.inputConfig.copy(input = xcfaJson, parseCtx = parseContextJson),
-        frontendConfig = config.frontendConfig.copy(inputType = InputType.JSON),
-        backendConfig = config.backendConfig.copy(inProcess = false, timeoutMs = 0),
-        outputConfig =
-          config.outputConfig.copy(
-            resultFolder = tempDir.toFile(),
-            cOutputConfig = COutputConfig(disable = true),
-            xcfaOutputConfig = XcfaOutputConfig(disable = true),
-            argConfig =
-              config.outputConfig.argConfig.copy(disable = false), // we need the arg to be produced
-          ),
+    val tempDir = createChildResultFolder(config.outputConfig.resultFolder)
+    Runtime.getRuntime()
+      .addShutdownHook(
+        Thread {
+          if (tempDir.toFile().exists()) {
+            tempDir.toFile().deleteRecursively()
+          }
+        }
       )
 
+    val childConfig =
+      config.copy(
+        inputConfig = config.inputConfig.copy(xcfaWCtx = null),
+        outputConfig = config.outputConfig.copy(resultFolder = tempDir.toFile()),
+        backendConfig = config.backendConfig.copy(inProcess = false, timeoutMs = 0),
+      )
     val configJson =
-      CachingFileSerializer.serialize("config.json", processConfig) {
-        getGson(xcfa).toJson(processConfig)
-      }
+      CachingFileSerializer.serialize("config.json", childConfig) { childConfig.toJson() }
 
     val heapSize =
       "-Xmx${if(config.backendConfig.memlimit == 0L) 1420L else config.backendConfig.memlimit/1024/1024 }m"
@@ -86,6 +82,7 @@ class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
         listOf(
             ProcessHandle.current().info().command().orElse("java"),
             "-Xss120m",
+            heapSize,
             heapSize,
             "-cp",
             File(XcfaCli::class.java.protectionDomain.codeSource.location.toURI()).absolutePath,
@@ -107,12 +104,15 @@ class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
           process.destroy(true)
           throw ErrorCodeException(ExitCodes.TIMEOUT.code)
         } else {
-          logger.write(
-            Logger.Level.RESULT,
-            "Config timed out but started writing result, trying to wait an additional 10%...",
+          logger.benchmark(
+            "Config timed out but started writing result, trying to wait an additional 10%..."
           )
           val retCode = process.waitFor(config.backendConfig.timeoutMs / 10, TimeUnit.MILLISECONDS)
-          if (retCode != 0) {
+          if (retCode == Int.MIN_VALUE) {
+            // left running, it would compete with the next configuration for CPU time and memory
+            process.destroy(true)
+            throw ErrorCodeException(ExitCodes.TIMEOUT.code)
+          } else if (retCode != 0) {
             throw ErrorCodeException(retCode)
           } else {
             processHandler.safetyResult
@@ -161,7 +161,7 @@ class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
         val newLines = stdoutRemainder.split("\n") // if ends with \n, last element will be ""
         newLines.subList(0, newLines.size - 1).forEach {
           stdout.add(it)
-          println("server: $it")
+          println("subprocess: $it")
         }
         stdoutRemainder = newLines[newLines.size - 1]
       }
@@ -178,7 +178,7 @@ class InProcessChecker<F : SpecFrontendConfig, B : SpecBackendConfig>(
         val newLines = stderrRemainder.split("\n") // if ends with \n, last element will be ""
         newLines.subList(0, newLines.size - 1).forEach {
           stderr.add(it)
-          err.println("server: $it")
+          err.println("subprocess: $it")
         }
         stderrRemainder = newLines[newLines.size - 1]
       }

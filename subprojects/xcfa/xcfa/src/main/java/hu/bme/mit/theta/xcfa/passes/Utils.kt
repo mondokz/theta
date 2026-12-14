@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -22,41 +22,65 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.anytype.Dereference
 import hu.bme.mit.theta.core.type.anytype.RefExpr
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.And
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.False
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
+import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.utils.ExprUtils
 import hu.bme.mit.theta.core.utils.TypeUtils.cast
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.frontend.transformation.model.types.complex.CComplexType
-import hu.bme.mit.theta.xcfa.getFlatLabels
 import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.*
 
-/** XcfaEdge must be in a `deterministic` ProcedureBuilder */
+/**
+ * Splits the edge around the labels [function] accepts. A label that is not a [SequenceLabel]
+ * counts as a sequence of one: inlining and recursion expansion leave such edges behind.
+ */
 fun XcfaEdge.splitIf(function: (XcfaLabel) -> Boolean): List<XcfaEdge> {
-  check(label is SequenceLabel)
   val newLabels = ArrayList<SequenceLabel>()
   var current = ArrayList<XcfaLabel>()
-  for (label in label.labels) {
+
+  val singleMetadata = {
+    var metadata: MetaData = EmptyMetaData
+    current.forEach { c ->
+      if (c.metadata != EmptyMetaData) {
+        if (metadata != EmptyMetaData && metadata != c.metadata) {
+          metadata = EmptyMetaData
+          return@forEach
+        }
+        metadata = c.metadata
+      }
+    }
+    metadata
+  }
+
+  for (label in label.getFlatLabels()) {
     if (function(label)) {
-      if (current.size > 0) {
-        newLabels.add(SequenceLabel(current))
+      if (current.isNotEmpty()) {
+        newLabels.add(SequenceLabel(current, singleMetadata()))
         current = ArrayList()
       }
-      newLabels.add(SequenceLabel(listOf(label)))
+      newLabels.add(SequenceLabel(listOf(label), label.metadata))
     } else {
       current.add(label)
     }
   }
-  if (current.size > 0) newLabels.add(SequenceLabel(current))
+  if (current.isNotEmpty()) newLabels.add(SequenceLabel(current, singleMetadata()))
 
   val locations = ArrayList<XcfaLocation>()
   locations.add(source)
-  for (i in 2..(newLabels.size)) {
-    locations.add(XcfaLocation("loc" + XcfaLocation.uniqueCounter(), metadata = EmptyMetaData))
+  for (i in 2..(newLabels.size)) { // potentially metadata is off-by-one (i-2 might be suitable?)
+    locations.add(
+      XcfaLocation("loc" + XcfaLocation.uniqueCounter(), metadata = newLabels[i - 1].metadata)
+    )
   }
   locations.add(target)
 
   val newEdges = ArrayList<XcfaEdge>()
   for ((i, label) in newLabels.withIndex()) {
-    newEdges.add(XcfaEdge(locations[i], locations[i + 1], label, metadata))
+    newEdges.add(XcfaEdge(locations[i], locations[i + 1], label, label.metadata))
   }
   return newEdges
 }
@@ -64,7 +88,7 @@ fun XcfaEdge.splitIf(function: (XcfaLabel) -> Boolean): List<XcfaEdge> {
 fun Stmt.flatten(): List<Stmt> {
   return when (this) {
     is SequenceStmt -> stmts.map { it.flatten() }.flatten()
-    is NonDetStmt -> error("Not possible")
+    is NonDetStmt -> listOf(this) // error prone because it might contain sequence stmts
     else -> listOf(this)
   }
 }
@@ -77,14 +101,11 @@ fun XcfaLabel.changeVars(
   if (varLut.isNotEmpty())
     when (this) {
       is InvokeLabel ->
-        InvokeLabel(name, params.map { it.changeVars(varLut, parseContext) }, metadata = metadata)
+        this.withParams { it.changeVars(varLut, parseContext) }.copy(tempLookup = emptyMap())
 
       is JoinLabel -> JoinLabel(pidVar.changeVars(varLut), metadata = metadata)
       is NondetLabel ->
         NondetLabel(labels.map { it.changeVars(varLut, parseContext) }.toSet(), metadata = metadata)
-
-      is ReadLabel ->
-        ReadLabel(local.changeVars(varLut), global.changeVars(varLut), labels, metadata = metadata)
 
       is SequenceLabel ->
         SequenceLabel(labels.map { it.changeVars(varLut, parseContext) }, metadata = metadata)
@@ -104,10 +125,20 @@ fun XcfaLabel.changeVars(
           choiceType = this.choiceType,
         )
 
-      is WriteLabel ->
-        WriteLabel(local.changeVars(varLut), global.changeVars(varLut), labels, metadata = metadata)
-
       is ReturnLabel -> ReturnLabel(enclosedLabel.changeVars(varLut))
+
+      is FenceLabel -> {
+        when (this) {
+          is AtomicFenceLabel,
+          is MutexLockLabel,
+          is MutexUnlockLabel,
+          is RWLockReadLockLabel,
+          is RWLockWriteLockLabel,
+          is RWLockUnlockLabel -> withLock(lock.changeVars(varLut))
+          is MutexTryLockLabel ->
+            MutexTryLockLabel(lock.changeVars(varLut), successVar.changeVars(varLut), metadata)
+        }
+      }
 
       else -> this
     }
@@ -188,3 +219,149 @@ fun combineMetadata(vararg metaData: MetaData): MetaData = combineMetadata(metaD
 
 fun combineMetadata(metaData: Collection<MetaData>): MetaData =
   metaData.reduce { i1, i2 -> i1.combine(i2) }
+
+/**
+ * Find loop locations and edges starting from the loop head. The loop head is the target of the
+ * given backward edge.
+ */
+fun getLoopElements(backEdge: XcfaEdge): Pair<Set<XcfaLocation>, Set<XcfaEdge>> {
+  val loopStart = backEdge.target
+  val backSearch: (XcfaLocation) -> Pair<Set<XcfaLocation>, List<XcfaEdge>>? =
+    backSearch@{ startLoc ->
+      val locs = mutableSetOf<XcfaLocation>()
+      val edges = mutableListOf<XcfaEdge>()
+      val toVisit = mutableListOf(startLoc)
+      while (toVisit.isNotEmpty()) {
+        val current = toVisit.removeFirst()
+        if (current == loopStart) continue
+        if (current.incomingEdges.isEmpty()) return@backSearch null // not part of the loop
+        if (locs.add(current)) {
+          edges.addAll(current.incomingEdges)
+          toVisit.addAll(current.incomingEdges.map { it.source })
+        }
+      }
+      locs to edges
+    }
+
+  val locs = mutableSetOf(loopStart)
+  val edges = mutableSetOf<XcfaEdge>()
+  val nonLoopEdge =
+    loopStart.incomingEdges.filter { it != backEdge }.let { if (it.size != 1) null else it.first() }
+  loopStart.incomingEdges.forEach { incoming ->
+    if (incoming == nonLoopEdge) return@forEach
+    val (l, e) = backSearch(incoming.source) ?: return@forEach
+    locs.addAll(l)
+    edges.addAll(e)
+    edges.add(incoming)
+  }
+  return locs to edges
+}
+
+private fun getLoopEdges(initLoc: XcfaLocation): Set<XcfaEdge> {
+  val loopEdges = mutableSetOf<XcfaEdge>()
+  // Identity sets: hashing an edge hashes its whole label, and a stack lookup is linear. They are
+  // correct only if each edge endpoint is the object held in `locs`, which
+  // XcfaProcedureBuilder.checkEdgesHaveLocations enforces after each pass.
+  val visited = Collections.newSetFromMap(IdentityHashMap<XcfaEdge, Boolean>())
+  val onStack = Collections.newSetFromMap(IdentityHashMap<XcfaLocation, Boolean>())
+  val searched = IdentityHashMap<XcfaLocation, MutableList<XcfaEdge?>>()
+  val stack = Stack<XcfaLocation>()
+  stack.push(initLoc)
+  onStack.add(initLoc)
+  while (stack.isNotEmpty()) {
+    val loc = stack.peek()
+    val edge = loc.outgoingEdges.firstOrNull { it !in visited }
+    if (edge == null) {
+      onStack.remove(stack.pop())
+      continue
+    }
+    visited.add(edge)
+    if (edge.target in onStack) {
+      // getLoopElements depends only on the loop head and its single non-loop edge, if any, and a
+      // head can have many back edges: search each such pair once.
+      val entry = edge.target.incomingEdges.filter { it != edge }.singleOrNull()
+      val entries = searched.getOrPut(edge.target) { mutableListOf() }
+      if (entries.none { it === entry }) {
+        entries.add(entry)
+        loopEdges.addAll(getLoopElements(edge).second)
+      }
+    } else {
+      stack.push(edge.target)
+      onStack.add(edge.target)
+    }
+  }
+  return loopEdges
+}
+
+val XcfaProcedureBuilder.loopEdges: Set<XcfaEdge>
+  get() = getLoopEdges(initLoc)
+
+val XcfaProcedure.loopEdges: Set<XcfaEdge>
+  get() = getLoopEdges(initLoc)
+
+/** A memory assignment of [expr], cast to the type of [deref]. */
+fun <P : Type, O : Type, D : Type> buildMemoryAssign(
+  deref: Dereference<P, O, D>,
+  expr: Expr<*>,
+): MemoryAssignStmt<P, O, D> = MemoryAssignStmt.create(deref, cast(expr, deref.type))
+
+fun ParseContext.recordPassInvariants(location: XcfaLocation, invariant: Expr<BoolType>) {
+  recordPassInvariant(location, invariant)
+  recordPassInvariant(location.name, invariant) // to handle XCFA copies
+}
+
+private fun <T> ParseContext.recordPassInvariant(owner: T, invariant: Expr<BoolType>) =
+  metadata
+    .getMetadataValue(owner, "passInvariants")
+    .ifPresentOrElse(
+      { invariants -> (invariants as? MutableList<Expr<BoolType>>)?.add(invariant) },
+      { metadata.create(owner, "passInvariants", mutableListOf(invariant)) },
+    )
+
+/** Record invariants for dead code: `false` for unreachable, the existing otherwise. */
+internal fun recordRemovedLocations(
+  builder: XcfaProcedureBuilder,
+  removed: Set<XcfaEdge>,
+  reachableEdges: Set<XcfaEdge>,
+  parseContext: ParseContext,
+) {
+  builder
+    .getLocs()
+    .filter { location ->
+      location.metadata.keepsLocation() &&
+        (location.incomingEdges + location.outgoingEdges).all { it in removed }
+    }
+    .forEach { location ->
+      val reachable = location.initial || location.incomingEdges.any { it in reachableEdges }
+      val invariant =
+        if (!reachable) False()
+        else
+          parseContext.metadata
+            .getMetadataValue(location, "passInvariants")
+            .map { ExprUtils.simplify(And(it as List<Expr<BoolType>>)) }
+            .orElse(True())
+      parseContext.recordRemovedLocation(location, invariant)
+    }
+}
+
+private const val REMOVED_LOCATIONS = "__theta_lost_locations"
+
+/**
+ * Records an [invariant] for a location that passes must keep ([MetaData.keepsLocation]) but that a
+ * pass removed.
+ */
+fun ParseContext.recordRemovedLocation(location: XcfaLocation, invariant: Expr<BoolType>) =
+  metadata
+    .getMetadataValue(REMOVED_LOCATIONS, REMOVED_LOCATIONS)
+    .ifPresentOrElse(
+      { lost ->
+        (lost as MutableList<Pair<XcfaLocation, Expr<BoolType>>>) += location to invariant
+      },
+      {
+        metadata.create(REMOVED_LOCATIONS, REMOVED_LOCATIONS, mutableListOf(location to invariant))
+      },
+    )
+
+fun ParseContext.removedLocations(): List<Pair<XcfaLocation, Expr<BoolType>>> =
+  metadata.getMetadataValue(REMOVED_LOCATIONS, REMOVED_LOCATIONS).orElse(null)
+    as? List<Pair<XcfaLocation, Expr<BoolType>>> ?: emptyList()

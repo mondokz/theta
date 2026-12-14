@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -29,8 +29,8 @@ import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.utils.SolverUtils;
 import java.math.BigInteger;
 import java.util.stream.Stream;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 import org.sosy_lab.common.ShutdownManager;
 import org.sosy_lab.common.configuration.Configuration;
 import org.sosy_lab.common.configuration.InvalidConfigurationException;
@@ -58,7 +58,8 @@ public class SolverUtilsTest {
         final Stream<Valuation> models = SolverUtils.models(factory, expr);
 
         // Act
-        models.limit(5).forEach(m -> Assert.assertTrue(((BoolLitExpr) (expr.eval(m))).getValue()));
+        models.limit(5)
+                .forEach(m -> Assertions.assertTrue(((BoolLitExpr) (expr.eval(m))).getValue()));
     }
 
     // https://github.com/sosy-lab/java-smt/issues/359
@@ -79,7 +80,7 @@ public class SolverUtilsTest {
                                 context.getFormulaManager()
                                         .getBitvectorFormulaManager()
                                         .makeBitvector(16, BigInteger.ZERO),
-                                FormulaType.getFloatingPointType(5, 10));
+                                FormulaType.getFloatingPointTypeFromSizesWithoutHiddenBit(5, 10));
 
         context.getFormulaManager()
                 .visit(

@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,9 +17,7 @@ package hu.bme.mit.theta.analysis.expl;
 
 import static hu.bme.mit.theta.core.decl.Decls.Var;
 import static hu.bme.mit.theta.core.type.anytype.Exprs.Prime;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Add;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Eq;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
+import static hu.bme.mit.theta.core.type.inttype.IntExprs.*;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -33,8 +31,8 @@ import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory;
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
 import java.util.Collection;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class ExplTransFuncTest {
 
@@ -49,13 +47,13 @@ public class ExplTransFuncTest {
     @Test
     public void testNormal() {
         final ExprAction action = mock(ExprAction.class);
-        doReturn(Eq(Prime(x.getRef()), Add(x.getRef(), Int(1)))).when(action).toExpr();
+        doReturn(Eq(Prime(x.getRef()), Inc(x.getRef()))).when(action).toExpr();
         when(action.nextIndexing()).thenReturn(VarIndexingFactory.indexing(1));
 
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(state, action, prec);
-        Assert.assertEquals(1, succStates.size());
-        Assert.assertEquals(
+        Assertions.assertEquals(1, succStates.size());
+        Assertions.assertEquals(
                 ExplState.of(ImmutableValuation.builder().put(x, Int(2)).build()),
                 succStates.iterator().next());
     }
@@ -68,7 +66,7 @@ public class ExplTransFuncTest {
 
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(state, action, prec);
-        Assert.assertEquals(1, succStates.size());
-        Assert.assertEquals(ExplState.bottom(), Utils.singleElementOf(succStates));
+        Assertions.assertEquals(1, succStates.size());
+        Assertions.assertEquals(ExplState.bottom(), Utils.singleElementOf(succStates));
     }
 }

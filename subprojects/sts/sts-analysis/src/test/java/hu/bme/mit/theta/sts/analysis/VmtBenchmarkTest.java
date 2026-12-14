@@ -215,14 +215,12 @@ public class VmtBenchmarkTest {
     }
 
     private SafetyResult<?, ?> runBmc(STS sts) {
-        MonolithicExpr monolithicExpr = hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.toMonolithicExpr(sts);
+        MonolithicExpr monolithicExpr = new hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter(sts).getMonolithicExpr();
         Logger logger = createLogger();
 
-        BoundedChecker<?, ?> checker = BoundedCheckerBuilderKt.buildBMC(
+        BoundedChecker checker = BoundedCheckerBuilderKt.buildBMC(
                 monolithicExpr,
                 Z3LegacySolverFactory.getInstance().createSolver(),
-                val -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger,
                 i -> i > 1000);
 
@@ -230,15 +228,13 @@ public class VmtBenchmarkTest {
     }
 
     private SafetyResult<?, ?> runBmcWithKind(STS sts) {
-        MonolithicExpr monolithicExpr = hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.toMonolithicExpr(sts);
+        MonolithicExpr monolithicExpr = new hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter(sts).getMonolithicExpr();
         Logger logger = createLogger();
 
-        BoundedChecker<?, ?> checker = BoundedCheckerBuilderKt.buildKIND(
+        BoundedChecker checker = BoundedCheckerBuilderKt.buildKIND(
                 monolithicExpr,
                 Z3LegacySolverFactory.getInstance().createSolver(),
                 Z3LegacySolverFactory.getInstance().createSolver(),
-                val -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger,
                 i -> i > 2);
 
@@ -246,15 +242,13 @@ public class VmtBenchmarkTest {
     }
 
     private SafetyResult<?, ?> runBmcWithImc(STS sts) {
-        MonolithicExpr monolithicExpr = hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.toMonolithicExpr(sts);
+        MonolithicExpr monolithicExpr = new hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter(sts).getMonolithicExpr();
         Logger logger = createLogger();
 
-        BoundedChecker<?, ?> checker = BoundedCheckerBuilderKt.buildIMC(
+        BoundedChecker checker = BoundedCheckerBuilderKt.buildIMC(
                 monolithicExpr,
                 Z3LegacySolverFactory.getInstance().createSolver(),
                 Z3LegacySolverFactory.getInstance().createItpSolver(),
-                val -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger);
 
         return checker.check(null);

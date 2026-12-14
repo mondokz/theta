@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -36,7 +36,7 @@ import hu.bme.mit.theta.common.QuadFunction;
 import hu.bme.mit.theta.common.TernaryOperator;
 import hu.bme.mit.theta.common.TriFunction;
 import hu.bme.mit.theta.common.Tuple2;
-import hu.bme.mit.theta.common.container.Containers;
+import hu.bme.mit.theta.common.collection.CollectionUtil;
 import hu.bme.mit.theta.core.decl.Decl;
 import hu.bme.mit.theta.core.decl.ParamDecl;
 import hu.bme.mit.theta.core.type.Expr;
@@ -55,6 +55,7 @@ import hu.bme.mit.theta.core.type.enumtype.EnumLitExpr;
 import hu.bme.mit.theta.core.type.enumtype.EnumType;
 import hu.bme.mit.theta.core.type.fptype.FpFromBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLitExpr;
+import hu.bme.mit.theta.core.type.fptype.FpMathFuncExpr;
 import hu.bme.mit.theta.core.type.fptype.FpRoundingMode;
 import hu.bme.mit.theta.core.type.fptype.FpToBvExpr;
 import hu.bme.mit.theta.core.type.fptype.FpToFpExpr;
@@ -62,6 +63,8 @@ import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.functype.FuncExprs;
 import hu.bme.mit.theta.core.type.functype.FuncType;
 import hu.bme.mit.theta.core.type.inttype.IntLitExpr;
+import hu.bme.mit.theta.core.type.inttype.IntToBvExpr;
+import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.core.utils.BvUtils;
 import hu.bme.mit.theta.core.utils.TypeUtils;
 import java.math.BigInteger;
@@ -97,6 +100,9 @@ final class JavaSMTTermTransformer {
 
     private static final String PARAM_NAME_FORMAT = "_p%d";
 
+    // `(_ extract hi lo)` in SMT-LIB-printing solvers, `bvextract_hi_lo_w` in MathSAT.
+    static final Pattern EXTRACT_INDICES = Pattern.compile("extract[ _]([0-9]+)[ _]([0-9]+)");
+
     private final JavaSMTSymbolTable symbolTable;
     private final SolverContext context;
     private final Map<
@@ -112,8 +118,8 @@ final class JavaSMTTermTransformer {
         this.symbolTable = symbolTable;
         this.context = context;
 
-        environment = Containers.createMap();
-        otherFuncs = Containers.createMap();
+        environment = CollectionUtil.createMap();
+        otherFuncs = CollectionUtil.createMap();
         addEnvFunc(
                 FunctionDeclarationKind.AND,
                 exprMultiaryOperator(hu.bme.mit.theta.core.type.booltype.AndExpr::create));
@@ -243,6 +249,9 @@ final class JavaSMTTermTransformer {
         addEnvFunc(
                 FunctionDeclarationKind.FP_IS_INF,
                 exprUnaryOperator(hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr::create));
+        addEnvFunc(
+                FunctionDeclarationKind.FP_IS_ZERO,
+                exprUnaryOperator(hu.bme.mit.theta.core.type.fptype.FpIsZeroExpr::create));
         //        addEnvFunc("fp.isInfinite",
         // exprUnaryOperator(hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr::create));
         addEnvFunc(
@@ -276,6 +285,18 @@ final class JavaSMTTermTransformer {
         addEnvFunc(
                 FunctionDeclarationKind.BV_NEG,
                 exprUnaryOperator(hu.bme.mit.theta.core.type.bvtype.BvNegExpr::create));
+        addOtherFunc(
+                "bv2int",
+                exprUnaryOperator(
+                        t -> hu.bme.mit.theta.core.type.bvtype.BvToIntExpr.create(t, false)));
+        addEnvFunc(
+                FunctionDeclarationKind.UBV_TO_INT,
+                exprUnaryOperator(
+                        t -> hu.bme.mit.theta.core.type.bvtype.BvToIntExpr.create(t, false)));
+        addEnvFunc(
+                FunctionDeclarationKind.SBV_TO_INT,
+                exprUnaryOperator(
+                        t -> hu.bme.mit.theta.core.type.bvtype.BvToIntExpr.create(t, true)));
         addEnvFunc(
                 FunctionDeclarationKind.BV_MUL,
                 exprMultiaryOperator(hu.bme.mit.theta.core.type.bvtype.BvMulExpr::create));
@@ -373,7 +394,9 @@ final class JavaSMTTermTransformer {
                     return FpFromBvExpr.of(
                             roundingmode,
                             op,
-                            FpType.of(type.getExponentSize(), type.getMantissaSize() + 1),
+                            FpType.of(
+                                    type.getExponentSize(),
+                                    type.getMantissaSizeWithoutHiddenBit() + 1),
                             true);
                 });
         environment.put(
@@ -412,12 +435,35 @@ final class JavaSMTTermTransformer {
                                 roundingmode,
                                 (Expr<FpType>) op,
                                 type.getExponentSize(),
-                                type.getMantissaSize() + 1);
+                                type.getMantissaSizeWithoutHiddenBit() + 1);
                     } else if (op.getType() instanceof BvType) {
                         return FpFromBvExpr.of(
                                 roundingmode,
                                 (Expr<BvType>) op,
-                                FpType.of(type.getExponentSize(), type.getMantissaSize() + 1),
+                                FpType.of(
+                                        type.getExponentSize(),
+                                        type.getMantissaSizeWithoutHiddenBit() + 1),
+                                true);
+                    } else {
+                        throw new JavaSMTSolverException("Unsupported:" + op.getType());
+                    }
+                });
+        environment.put(
+                Tuple2.of(FunctionDeclarationKind.BV_UCASTTO_FP, 2),
+                (term, args, model, vars) -> {
+                    FloatingPointType type =
+                            (FloatingPointType)
+                                    context.getFormulaManager()
+                                            .getFormulaType((FloatingPointFormula) term);
+                    final var roundingmode = getRoundingMode(args.get(0).toString());
+                    final Expr<?> op = transform(args.get(1), model, vars);
+                    if (op.getType() instanceof BvType) {
+                        return FpFromBvExpr.of(
+                                roundingmode,
+                                (Expr<BvType>) op,
+                                FpType.of(
+                                        type.getExponentSize(),
+                                        type.getMantissaSizeWithoutHiddenBit() + 1),
                                 false);
                     } else {
                         throw new JavaSMTSolverException("Unsupported:" + op.getType());
@@ -437,13 +483,15 @@ final class JavaSMTTermTransformer {
                                 roundingmode,
                                 (Expr<FpType>) op,
                                 type.getExponentSize(),
-                                type.getMantissaSize() + 1);
+                                type.getMantissaSizeWithoutHiddenBit() + 1);
                     } else if (op.getType() instanceof BvType) {
                         return FpFromBvExpr.of(
                                 roundingmode,
                                 (Expr<BvType>) op,
-                                FpType.of(type.getExponentSize(), type.getMantissaSize() + 1),
-                                false);
+                                FpType.of(
+                                        type.getExponentSize(),
+                                        type.getMantissaSizeWithoutHiddenBit() + 1),
+                                true);
                     } else {
                         throw new JavaSMTSolverException("Unsupported:" + op.getType());
                     }
@@ -459,16 +507,17 @@ final class JavaSMTTermTransformer {
                     return FpFromBvExpr.of(
                             FpRoundingMode.getDefaultRoundingMode(),
                             op,
-                            FpType.of(type.getExponentSize(), type.getMantissaSize() + 1),
+                            FpType.of(
+                                    type.getExponentSize(),
+                                    type.getMantissaSizeWithoutHiddenBit() + 1),
                             true);
                 });
 
         environment.put(
                 Tuple2.of(FunctionDeclarationKind.BV_EXTRACT, 1),
                 (term, args, model, vars) -> {
-                    final Pattern pattern = Pattern.compile("extract ([0-9]+) ([0-9]+)");
                     final String termStr = term.toString();
-                    final Matcher match = pattern.matcher(termStr);
+                    final Matcher match = EXTRACT_INDICES.matcher(termStr);
                     if (match.find()) {
                         final int to = Integer.parseInt(match.group(1)) + 1;
                         final int from = Integer.parseInt(match.group(2));
@@ -496,6 +545,16 @@ final class JavaSMTTermTransformer {
                                             .getFormulaType((BitvectorFormula) term);
                     final Expr<BvType> op = (Expr<BvType>) transform(args.get(0), model, vars);
                     return BvSExtExpr.of(op, BvType.of(type.getSize()));
+                });
+        environment.put(
+                Tuple2.of(FunctionDeclarationKind.INT_TO_BV, 1),
+                (term, args, model, vars) -> {
+                    BitvectorType type =
+                            (BitvectorType)
+                                    context.getFormulaManager()
+                                            .getFormulaType((BitvectorFormula) term);
+                    final Expr<IntType> op = (Expr<IntType>) transform(args.get(0), model, vars);
+                    return IntToBvExpr.of(op, type.getSize());
                 });
         environment.put(
                 Tuple2.of(FunctionDeclarationKind.EQ_ZERO, 1),
@@ -688,7 +747,15 @@ final class JavaSMTTermTransformer {
         return FpLitExpr.of(
                 value.getSign(),
                 BvUtils.bigIntegerToNeutralBvLitExpr(value.getExponent(), value.getExponentSize()),
-                BvUtils.bigIntegerToNeutralBvLitExpr(value.getMantissa(), value.getMantissaSize()));
+                BvUtils.bigIntegerToNeutralBvLitExpr(
+                        value.getMantissa(), value.getMantissaSizeWithoutHiddenBit()));
+    }
+
+    private static final Pattern MATH_FUNC_NAME = Pattern.compile("(fpmath\\.[a-z0-9]+)-\\d+-\\d+");
+
+    private static FpMathFuncExpr.Function mathFunctionOf(final String name) {
+        final var matcher = MATH_FUNC_NAME.matcher(name);
+        return matcher.matches() ? FpMathFuncExpr.Function.fromLabel(matcher.group(1)) : null;
     }
 
     private Expr<?> transformApp(
@@ -710,6 +777,14 @@ final class JavaSMTTermTransformer {
             return otherFuncs.get(key3).apply(f, args, model, vars);
         } else if (otherFuncs.containsKey(key4)) {
             return otherFuncs.get(key4).apply(f, args, model, vars);
+        } else if (args.size() == 1
+                && funcDecl.getKind() == FunctionDeclarationKind.CONST
+                && context.getFormulaManager().getFormulaType(f).isArrayType()) {
+            // A constant array, which CVC5 names after its `(as const T)` sort ascription
+            return transformLit(f, transform(args.get(0), model, vars));
+        } else if (mathFunctionOf(funcDecl.getName()) != null && args.size() == 1) {
+            return FpMathFuncExpr.create(
+                    mathFunctionOf(funcDecl.getName()), transform(args.get(0), model, vars));
         } else {
             final var paramExprs =
                     args.stream().map((Formula term) -> (Expr) toExpr(term)).toList();
@@ -795,6 +870,12 @@ final class JavaSMTTermTransformer {
     private Expr<?> transformVar(final Formula term, String name, final List<Decl<?>> vars) {
         FormulaType type = context.getFormulaManager().getFormulaType(term);
         Type thetaType = transformType(type);
+        // JavaSMT hands out quantifier bodies with their bound variables as free constants.
+        for (final Decl<?> var : Lists.reverse(vars)) {
+            if (var.getName().equals(term.toString()) && var.getType().equals(thetaType)) {
+                return var.getRef();
+            }
+        }
         final var c = symbolTable.getConst(term);
         checkState(thetaType == null || c.getType().equals(thetaType));
         return c.getRef();
@@ -810,7 +891,8 @@ final class JavaSMTTermTransformer {
             return BvType.of(bvType.getSize());
         } else if (type.isFloatingPointType()) {
             FloatingPointType fpType = (FloatingPointType) type;
-            return FpType.of(fpType.getExponentSize(), fpType.getMantissaSize() + 1);
+            return FpType.of(
+                    fpType.getExponentSize(), fpType.getMantissaSizeWithoutHiddenBit() + 1);
         } else if (type.isArrayType()) {
             ArrayFormulaType<?, ?> arrayFormulaType = (ArrayFormulaType<?, ?>) type;
             final var indexType = arrayFormulaType.getIndexType();

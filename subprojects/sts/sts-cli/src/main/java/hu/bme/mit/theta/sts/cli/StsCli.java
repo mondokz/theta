@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,38 +18,46 @@ package hu.bme.mit.theta.sts.cli;
 import com.beust.jcommander.JCommander;
 import com.beust.jcommander.Parameter;
 import com.beust.jcommander.ParameterException;
-import com.google.common.base.Stopwatch;
 import hu.bme.mit.theta.analysis.Cex;
 import hu.bme.mit.theta.analysis.Trace;
+import hu.bme.mit.theta.analysis.algorithm.InvariantProof;
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.Statistics;
 import hu.bme.mit.theta.analysis.algorithm.arg.ARG;
-import hu.bme.mit.theta.analysis.algorithm.bounded.BoundedChecker;
 import hu.bme.mit.theta.analysis.algorithm.bounded.BoundedCheckerBuilderKt;
 import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.MonolithicExprPass;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.L2SMEPass;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.PredicateAbstractionMEPass;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.ReverseMEPass;
 import hu.bme.mit.theta.analysis.algorithm.cegar.CegarStatistics;
+import hu.bme.mit.theta.analysis.algorithm.ic3.Ic3Checker;
 import hu.bme.mit.theta.analysis.algorithm.mdd.MddChecker;
+import hu.bme.mit.theta.analysis.algorithm.mdd.fixedpoint.IterationStrategy;
+import hu.bme.mit.theta.analysis.expl.ExplState;
 import hu.bme.mit.theta.analysis.expr.ExprAction;
 import hu.bme.mit.theta.analysis.expr.ExprState;
+import hu.bme.mit.theta.analysis.expr.refinement.ExprTraceCheckerFactoriesKt;
 import hu.bme.mit.theta.analysis.expr.refinement.PruneStrategy;
+import hu.bme.mit.theta.analysis.unit.UnitPrec;
 import hu.bme.mit.theta.common.CliUtils;
 import hu.bme.mit.theta.common.Utils;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
 import hu.bme.mit.theta.common.logging.Logger;
 import hu.bme.mit.theta.common.logging.Logger.Level;
 import hu.bme.mit.theta.common.logging.NullLogger;
+import hu.bme.mit.theta.common.stopwatch.Stopwatch;
 import hu.bme.mit.theta.common.table.BasicTableWriter;
 import hu.bme.mit.theta.common.table.TableWriter;
 import hu.bme.mit.theta.core.model.Valuation;
-import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolExprs;
-import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.utils.ExprUtils;
-import hu.bme.mit.theta.core.utils.indexings.VarIndexing;
-import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory;
 import hu.bme.mit.theta.solver.SolverFactory;
+import hu.bme.mit.theta.solver.SolverManager;
 import hu.bme.mit.theta.solver.SolverPool;
+import hu.bme.mit.theta.solver.javasmt.JavaSMTSolverManager;
+import hu.bme.mit.theta.solver.smtlib.SmtLibSolverManager;
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
 import hu.bme.mit.theta.sts.STS;
 import hu.bme.mit.theta.sts.StsUtils;
@@ -58,16 +66,18 @@ import hu.bme.mit.theta.sts.aiger.AigerToSts;
 import hu.bme.mit.theta.sts.aiger.elements.AigerSystem;
 import hu.bme.mit.theta.sts.aiger.utils.AigerCoi;
 import hu.bme.mit.theta.sts.analysis.StsAction;
-import hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt;
 import hu.bme.mit.theta.sts.analysis.StsTraceConcretizer;
 import hu.bme.mit.theta.sts.analysis.config.StsConfig;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder.*;
+import hu.bme.mit.theta.sts.analysis.pipeline.StsPipelineChecker;
 import hu.bme.mit.theta.sts.dsl.StsDslManager;
 import hu.bme.mit.theta.sts.dsl.StsSpec;
 import java.io.*;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.stream.Stream;
 
 /** A command line interface for running a CEGAR configuration on an STS. */
@@ -78,11 +88,113 @@ public class StsCli {
     private final TableWriter writer;
 
     enum Algorithm {
-        CEGAR,
-        BMC,
-        KINDUCTION,
-        IMC,
-        MDD
+        CEGAR {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                throw new UnsupportedOperationException(
+                        "CEGAR can't provide a checker factory as it is not to be used in ME"
+                                + " pipeline");
+            }
+        },
+        BMC {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                return (monolithicExpr ->
+                        BoundedCheckerBuilderKt.buildBMC(
+                                monolithicExpr, solverFactory.createSolver(), logger));
+            }
+        },
+        KINDUCTION {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                return (monolithicExpr ->
+                        BoundedCheckerBuilderKt.buildKIND(
+                                monolithicExpr,
+                                solverFactory.createSolver(),
+                                solverFactory.createSolver(),
+                                logger));
+            }
+        },
+        IMC {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                return (monolithicExpr ->
+                        BoundedCheckerBuilderKt.buildIMC(
+                                monolithicExpr,
+                                solverFactory.createSolver(),
+                                solverFactory.createItpSolver(),
+                                logger));
+            }
+        },
+        MDD {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                return (monolithicExpr ->
+                        new MddChecker(
+                                monolithicExpr,
+                                new SolverPool(solverFactory),
+                                logger,
+                                stsCli.iterationStrategy));
+            }
+        },
+        IC3 {
+            @Override
+            Function<
+                            MonolithicExpr,
+                            SafetyChecker<
+                                    ? extends InvariantProof,
+                                    Trace<ExplState, ExprAction>,
+                                    UnitPrec>>
+                    getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger) {
+                return (monolithicExpr ->
+                        new Ic3Checker(
+                                monolithicExpr,
+                                solverFactory,
+                                true,
+                                true,
+                                true,
+                                true,
+                                true,
+                                true,
+                                logger));
+            }
+        };
+
+        abstract Function<
+                        MonolithicExpr,
+                        SafetyChecker<
+                                ? extends InvariantProof, Trace<ExplState, ExprAction>, UnitPrec>>
+                getCheckerFactory(StsCli stsCli, SolverFactory solverFactory, Logger logger);
     }
 
     @Parameter(
@@ -111,10 +223,15 @@ public class StsCli {
     PredSplit predSplit = PredSplit.WHOLE;
 
     @Parameter(
-            names = {"--model"},
+            names = {"--model", "--input"},
             description = "Path of the input STS model",
             required = true)
     String model;
+
+    @Parameter(
+            names = {"--property"},
+            description = "Property placeholder (ignored)")
+    String property;
 
     @Parameter(
             names = {"--initprec"},
@@ -125,6 +242,36 @@ public class StsCli {
             names = "--prunestrategy",
             description = "Strategy for pruning the ARG after refinement")
     PruneStrategy pruneStrategy = PruneStrategy.LAZY;
+
+    @Parameter(
+            names = {"--reversed"},
+            description = "Reversed state space exploration")
+    Boolean reversed = false;
+
+    @Parameter(
+            names = {"--cegar"},
+            description = "Wrap the analysis in a CEGAR loop")
+    Boolean cegar = false;
+
+    @Parameter(
+            names = {"--liveness-to-safety"},
+            description = "Use liveness to safety transformation")
+    Boolean livenessToSafety = false;
+
+    @Parameter(
+            names = {"--iteration-strategy"},
+            description = "MDD iteration strategy")
+    IterationStrategy iterationStrategy = IterationStrategy.GSAT;
+
+    @Parameter(
+            names = {"--smt-home"},
+            description = "Solver installation directory")
+    String solverHome = SmtLibSolverManager.HOME.toAbsolutePath().toString();
+
+    @Parameter(
+            names = {"--solver"},
+            description = "SMT solver")
+    String solver = "Z3";
 
     @Parameter(
             names = {"--loglevel"},
@@ -188,26 +335,41 @@ public class StsCli {
             final Stopwatch sw = Stopwatch.createStarted();
             final STS sts = loadModel();
 
-            SafetyResult<?, ? extends Cex> status = null;
+            registerSolverManagers();
+            final SolverFactory solverFactory = SolverManager.resolveSolverFactory(solver);
+
+            SafetyResult<?, ? extends Cex> status;
             if (algorithm.equals(Algorithm.CEGAR)) {
                 final StsConfig<?, ?, ?> configuration = buildConfiguration(sts);
                 status = check(configuration);
-            } else if (algorithm == Algorithm.BMC
-                    || algorithm == Algorithm.KINDUCTION
-                    || algorithm == Algorithm.IMC) {
-                final BoundedChecker<?, ?> checker =
-                        buildBoundedChecker(sts, Z3LegacySolverFactory.getInstance());
-                status = checker.check(null);
-            } else if (algorithm == Algorithm.MDD) {
-                final SafetyChecker<?, ?, ?> checker =
-                        buildMddChecker(sts, Z3LegacySolverFactory.getInstance());
-                status = checker.check(null);
             } else {
-                throw new UnsupportedOperationException(
-                        "Algorithm " + algorithm + " not supported");
+                List<MonolithicExprPass<InvariantProof>> passes = new ArrayList<>();
+                if (livenessToSafety) {
+                    passes.add(new L2SMEPass<>());
+                }
+                if (cegar) {
+                    passes.add(
+                            new PredicateAbstractionMEPass<>(
+                                    ExprTraceCheckerFactoriesKt.createSeqItpCheckerFactory(
+                                            solverFactory)));
+                }
+                if (reversed) {
+                    passes.add(new ReverseMEPass<>());
+                }
+                final SafetyChecker<InvariantProof, Trace<ExplState, StsAction>, UnitPrec>
+                        formalismChecker =
+                                new StsPipelineChecker<>(
+                                        sts,
+                                        monolithicExpr ->
+                                                algorithm
+                                                        .getCheckerFactory(
+                                                                this, solverFactory, logger)
+                                                        .apply(monolithicExpr),
+                                        passes);
+                status = formalismChecker.check(null);
             }
             sw.stop();
-            printResult(status, sts, sw.elapsed(TimeUnit.MILLISECONDS));
+            printResult(status, sts, sw.elapsedMillis());
             if (status.isUnsafe() && cexfile != null) {
                 writeCex(sts, status.asUnsafe());
             }
@@ -215,6 +377,15 @@ public class StsCli {
             printError(ex);
             System.exit(1);
         }
+    }
+
+    private void registerSolverManagers() throws IOException {
+        SolverManager.registerSolverManager(hu.bme.mit.theta.solver.z3.Z3SolverManager.create());
+        SolverManager.registerSolverManager(
+                hu.bme.mit.theta.solver.z3legacy.Z3SolverManager.create());
+        SolverManager.registerSolverManager(
+                SmtLibSolverManager.create(Path.of(solverHome), logger));
+        SolverManager.registerSolverManager(JavaSMTSolverManager.create());
     }
 
     private SafetyResult<? extends ARG<?, ?>, ? extends Trace<?, ?>> check(
@@ -285,72 +456,6 @@ public class StsCli {
         }
     }
 
-    private BoundedChecker<?, ?> buildBoundedChecker(
-            final STS sts, final SolverFactory abstractionSolverFactory) {
-        final MonolithicExpr monolithicExpr = StsToMonolithicExprKt.toMonolithicExpr(sts);
-        final BoundedChecker<?, ?> checker;
-        switch (algorithm) {
-            case BMC ->
-                    checker =
-                            BoundedCheckerBuilderKt.buildBMC(
-                                    monolithicExpr,
-                                    abstractionSolverFactory.createSolver(),
-                                    val -> StsToMonolithicExprKt.valToState(sts, val),
-                                    (val1, val2) ->
-                                            StsToMonolithicExprKt.valToAction(sts, val1, val2),
-                                    logger);
-            case KINDUCTION ->
-                    checker =
-                            BoundedCheckerBuilderKt.buildKIND(
-                                    monolithicExpr,
-                                    abstractionSolverFactory.createSolver(),
-                                    abstractionSolverFactory.createSolver(),
-                                    val -> StsToMonolithicExprKt.valToState(sts, val),
-                                    (val1, val2) ->
-                                            StsToMonolithicExprKt.valToAction(sts, val1, val2),
-                                    logger);
-            case IMC ->
-                    checker =
-                            BoundedCheckerBuilderKt.buildIMC(
-                                    monolithicExpr,
-                                    abstractionSolverFactory.createSolver(),
-                                    abstractionSolverFactory.createItpSolver(),
-                                    val -> StsToMonolithicExprKt.valToState(sts, val),
-                                    (val1, val2) ->
-                                            StsToMonolithicExprKt.valToAction(sts, val1, val2),
-                                    logger);
-            default ->
-                    throw new UnsupportedOperationException(
-                            "Algorithm " + algorithm + " not supported");
-        }
-        return checker;
-    }
-
-    private SafetyChecker<?, ?, ?> buildMddChecker(final STS sts, final SolverFactory solverFactory)
-            throws Exception {
-        try (var solverPool = new SolverPool(solverFactory)) {
-            return MddChecker.<ExprAction>create(
-                    sts.getInit(),
-                    VarIndexingFactory.indexing(0),
-                    new ExprAction() {
-                        @Override
-                        public Expr<BoolType> toExpr() {
-                            return sts.getTrans();
-                        }
-
-                        @Override
-                        public VarIndexing nextIndexing() {
-                            return VarIndexingFactory.indexing(1);
-                        }
-                    },
-                    sts.getProp(),
-                    List.copyOf(sts.getVars()),
-                    solverPool,
-                    logger,
-                    MddChecker.IterationStrategy.GSAT);
-        }
-    }
-
     private void printResult(
             final SafetyResult<?, ? extends Cex> status, final STS sts, final long totalTimeMs) {
         final Statistics stats = status.getStats().orElse(new CegarStatistics(0, 0, 0, 0));
@@ -385,6 +490,8 @@ public class StsCli {
             writer.cell(sts.getVars().size());
             writer.cell(ExprUtils.nodeCountSize(BoolExprs.And(sts.getInit(), sts.getTrans())));
             writer.newRow();
+        } else {
+            logger.write(Level.RESULT, "%s", status.toString());
         }
     }
 

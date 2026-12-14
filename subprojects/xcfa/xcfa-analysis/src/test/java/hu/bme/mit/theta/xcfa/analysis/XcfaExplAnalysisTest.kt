@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -21,8 +21,14 @@ import hu.bme.mit.theta.analysis.algorithm.cegar.ArgAbstractor
 import hu.bme.mit.theta.analysis.algorithm.cegar.ArgCegarChecker
 import hu.bme.mit.theta.analysis.algorithm.cegar.ArgRefiner
 import hu.bme.mit.theta.analysis.algorithm.cegar.abstractor.StopCriterions
-import hu.bme.mit.theta.analysis.expl.*
-import hu.bme.mit.theta.analysis.expr.refinement.*
+import hu.bme.mit.theta.analysis.expl.ExplOrd
+import hu.bme.mit.theta.analysis.expl.ExplPrec
+import hu.bme.mit.theta.analysis.expl.ExplState
+import hu.bme.mit.theta.analysis.expl.ItpRefToExplPrec
+import hu.bme.mit.theta.analysis.expr.refinement.AasporRefiner
+import hu.bme.mit.theta.analysis.expr.refinement.ExprTraceBwBinItpChecker
+import hu.bme.mit.theta.analysis.expr.refinement.ItpRefutation
+import hu.bme.mit.theta.analysis.expr.refinement.PruneStrategy
 import hu.bme.mit.theta.analysis.ptr.ItpRefToPtrPrec
 import hu.bme.mit.theta.analysis.ptr.PtrPrec
 import hu.bme.mit.theta.analysis.ptr.PtrState
@@ -35,10 +41,9 @@ import hu.bme.mit.theta.common.logging.NullLogger
 import hu.bme.mit.theta.core.type.booltype.BoolExprs
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory
-import hu.bme.mit.theta.xcfa.analysis.coi.ConeOfInfluence
-import hu.bme.mit.theta.xcfa.analysis.coi.XcfaCoiMultiThread
+import hu.bme.mit.theta.xcfa.ErrorDetection
+import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.analysis.por.*
-import java.util.*
 import kotlin.random.Random
 import org.junit.jupiter.api.Assertions
 import org.junit.jupiter.params.ParameterizedTest
@@ -46,9 +51,14 @@ import org.junit.jupiter.params.provider.MethodSource
 
 class XcfaExplAnalysisTest {
 
+  private val parseContext = ParseContext()
+
   companion object {
 
     private val seed = 1001
+
+    private val property = XcfaProperty(ErrorDetection.ERROR_LOCATION)
+    private val assertionProperty = XcfaProperty(ErrorDetection.NO_ASSERTION_VIOLATION)
 
     @JvmStatic
     fun data(): Collection<Array<Any>> {
@@ -60,13 +70,21 @@ class XcfaExplAnalysisTest {
         arrayOf("/04multithread.c", SafetyResult<*, *>::isUnsafe),
       )
     }
+
+    @JvmStatic
+    fun assertionData(): Collection<Array<Any>> {
+      return listOf(
+        arrayOf("/08assert.c", SafetyResult<*, *>::isUnsafe),
+        arrayOf("/09assert_safe.c", SafetyResult<*, *>::isSafe),
+      )
+    }
   }
 
   fun testNoporExpl(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
     println("Testing NOPOR on $filepath...")
     val stream = javaClass.getResourceAsStream(filepath)
-    val xcfa = getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance()).first
-    ConeOfInfluence = XcfaCoiMultiThread(xcfa)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, property, NullLogger.getInstance()).first
 
     val analysis =
       ExplXcfaAnalysis(
@@ -77,8 +95,9 @@ class XcfaExplAnalysisTest {
         false,
       )
 
-    val lts = getXcfaLts()
+    val lts = getXcfaLts(Random(seed))
 
+    val errorDetector = getXcfaErrorDetector(property.verifiedProperty, parseContext)
     val abstractor =
       getXcfaAbstractor(
         analysis,
@@ -88,7 +107,7 @@ class XcfaExplAnalysisTest {
         StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
         ConsoleLogger(Logger.Level.DETAIL),
         lts,
-        ErrorDetection.ERROR_LOCATION,
+        errorDetector,
       )
         as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
 
@@ -121,8 +140,8 @@ class XcfaExplAnalysisTest {
   fun testSporExpl(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
     println("Testing SPOR on $filepath...")
     val stream = javaClass.getResourceAsStream(filepath)
-    val xcfa = getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance()).first
-    ConeOfInfluence = XcfaCoiMultiThread(xcfa)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, property, NullLogger.getInstance()).first
 
     val analysis =
       ExplXcfaAnalysis(
@@ -133,8 +152,9 @@ class XcfaExplAnalysisTest {
         false,
       )
 
-    val lts = XcfaSporLts(xcfa)
+    val lts = XcfaSporLts(xcfa, Random(seed))
 
+    val errorDetector = getXcfaErrorDetector(property.verifiedProperty, parseContext)
     val abstractor =
       getXcfaAbstractor(
         analysis,
@@ -144,7 +164,65 @@ class XcfaExplAnalysisTest {
         StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
         ConsoleLogger(Logger.Level.DETAIL),
         lts,
-        ErrorDetection.ERROR_LOCATION,
+        errorDetector,
+      )
+        as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
+
+    val precRefiner =
+      XcfaPrecRefiner<XcfaState<PtrState<ExplState>>, ExplPrec, ItpRefutation>(
+        ItpRefToPtrPrec(ItpRefToExplPrec())
+      )
+
+    val refiner =
+      XcfaSingleExprTraceRefiner.create(
+        ExprTraceBwBinItpChecker.create(
+          BoolExprs.True(),
+          BoolExprs.True(),
+          Z3LegacySolverFactory.getInstance().createItpSolver(),
+        ),
+        precRefiner,
+        PruneStrategy.FULL,
+        NullLogger.getInstance(),
+      ) as ArgRefiner<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
+
+    val cegarChecker = ArgCegarChecker.create(abstractor, refiner)
+
+    val safetyResult = cegarChecker.check(XcfaPrec(PtrPrec(ExplPrec.empty(), emptySet())))
+
+    Assertions.assertTrue(verdict(safetyResult))
+  }
+
+  @ParameterizedTest
+  @MethodSource("assertionData")
+  fun testSporExplAssertions(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
+    println("Testing assertion SPOR on $filepath...")
+    val stream = javaClass.getResourceAsStream(filepath)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, assertionProperty, NullLogger.getInstance())
+        .first
+
+    val analysis =
+      ExplXcfaAnalysis(
+        xcfa,
+        Z3LegacySolverFactory.getInstance().createSolver(),
+        1,
+        getPartialOrder(ExplOrd.getInstance().getPtrPartialOrd()),
+        false,
+      )
+
+    val lts = XcfaSporLts(xcfa, Random(seed))
+
+    val errorDetector = getXcfaErrorDetector(assertionProperty.verifiedProperty, parseContext)
+    val abstractor =
+      getXcfaAbstractor(
+        analysis,
+        PriorityWaitlist.create(
+          ArgNodeComparators.combine(ArgNodeComparators.targetFirst(), ArgNodeComparators.bfs())
+        ),
+        StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
+        ConsoleLogger(Logger.Level.DETAIL),
+        lts,
+        errorDetector,
       )
         as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
 
@@ -175,11 +253,10 @@ class XcfaExplAnalysisTest {
   @ParameterizedTest
   @MethodSource("data")
   fun testDporExpl(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
-    XcfaDporLts.random = Random(seed)
     println("Testing DPOR on $filepath...")
     val stream = javaClass.getResourceAsStream(filepath)
-    val xcfa = getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance()).first
-    ConeOfInfluence = XcfaCoiMultiThread(xcfa)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, property, NullLogger.getInstance()).first
 
     val analysis =
       ExplXcfaAnalysis(
@@ -190,8 +267,9 @@ class XcfaExplAnalysisTest {
         false,
       )
 
-    val lts = XcfaDporLts(xcfa)
+    val lts = XcfaDporLts(xcfa, Random(seed))
 
+    val errorDetector = getXcfaErrorDetector(property.verifiedProperty, parseContext)
     val abstractor =
       getXcfaAbstractor(
         analysis,
@@ -199,7 +277,7 @@ class XcfaExplAnalysisTest {
         StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
         ConsoleLogger(Logger.Level.DETAIL),
         lts,
-        ErrorDetection.ERROR_LOCATION,
+        errorDetector,
       )
         as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
 
@@ -232,8 +310,8 @@ class XcfaExplAnalysisTest {
   fun testAasporExpl(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
     println("Testing AASPOR on $filepath...")
     val stream = javaClass.getResourceAsStream(filepath)
-    val xcfa = getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance()).first
-    ConeOfInfluence = XcfaCoiMultiThread(xcfa)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, property, NullLogger.getInstance()).first
 
     val analysis =
       ExplXcfaAnalysis(
@@ -244,8 +322,9 @@ class XcfaExplAnalysisTest {
         false,
       )
 
-    val lts = XcfaAasporLts(xcfa, mutableMapOf())
+    val lts = XcfaAasporLts(xcfa, mutableMapOf(), Random(seed))
 
+    val errorDetector = getXcfaErrorDetector(property.verifiedProperty, parseContext)
     val abstractor =
       getXcfaAbstractor(
         analysis,
@@ -255,7 +334,7 @@ class XcfaExplAnalysisTest {
         StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
         ConsoleLogger(Logger.Level.DETAIL),
         lts,
-        ErrorDetection.ERROR_LOCATION,
+        errorDetector,
       )
         as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
 
@@ -290,11 +369,10 @@ class XcfaExplAnalysisTest {
   }
 
   fun testAadporExpl(filepath: String, verdict: (SafetyResult<*, *>) -> Boolean) {
-    XcfaDporLts.random = Random(seed)
     println("Testing AADPOR on $filepath...")
     val stream = javaClass.getResourceAsStream(filepath)
-    val xcfa = getXcfaFromC(stream!!, ParseContext(), false, false, NullLogger.getInstance()).first
-    ConeOfInfluence = XcfaCoiMultiThread(xcfa)
+    val xcfa =
+      getXcfaFromC(stream!!, ParseContext(), false, property, NullLogger.getInstance()).first
 
     val analysis =
       ExplXcfaAnalysis(
@@ -305,8 +383,9 @@ class XcfaExplAnalysisTest {
         false,
       )
 
-    val lts = XcfaAadporLts(xcfa)
+    val lts = XcfaAadporLts(xcfa, Random(seed))
 
+    val errorDetector = getXcfaErrorDetector(property.verifiedProperty, parseContext)
     val abstractor =
       getXcfaAbstractor(
         analysis,
@@ -314,7 +393,7 @@ class XcfaExplAnalysisTest {
         StopCriterions.firstCex<XcfaState<PtrState<ExplState>>, XcfaAction>(),
         ConsoleLogger(Logger.Level.DETAIL),
         lts,
-        ErrorDetection.ERROR_LOCATION,
+        errorDetector,
       )
         as ArgAbstractor<XcfaState<PtrState<ExplState>>, XcfaAction, XcfaPrec<PtrPrec<ExplPrec>>>
 

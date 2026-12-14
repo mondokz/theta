@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,7 +15,9 @@
  */
 package hu.bme.mit.theta.xcfa.analysis
 
+import hu.bme.mit.theta.analysis.WrapperState
 import hu.bme.mit.theta.analysis.expr.ExprState
+import hu.bme.mit.theta.common.Tuple4
 import hu.bme.mit.theta.core.decl.Decls.Var
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.stmt.Stmts.Assign
@@ -23,10 +25,12 @@ import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.anytype.RefExpr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.utils.TypeUtils.cast
-import hu.bme.mit.theta.xcfa.AssignStmtLabel
-import hu.bme.mit.theta.xcfa.getFlatLabels
+import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState.Companion.createLookup
 import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.model.AtomicFenceLabel.Companion.ATOMIC_MUTEX
 import hu.bme.mit.theta.xcfa.passes.changeVars
+import hu.bme.mit.theta.xcfa.utils.AssignStmtLabel
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.*
 
 private var pidCnt = 1
@@ -38,10 +42,10 @@ constructor(
   val xcfa: XCFA?,
   val processes: Map<Int, XcfaProcessState>,
   val sGlobal: S,
-  val mutexes: Map<String, Int> = processes.keys.associateBy { "$it" },
+  val mutexState: MutexState = MutexState(),
   val threadLookup: Map<VarDecl<*>, Int> = emptyMap(),
   val bottom: Boolean = false,
-) : ExprState {
+) : ExprState, WrapperState {
 
   constructor(
     xcfa: XCFA,
@@ -50,10 +54,12 @@ constructor(
   ) : this(
     xcfa = xcfa,
     processes =
-      mapOf(Pair(0, XcfaProcessState(locs = LinkedList(listOf(loc)), varLookup = LinkedList()))),
-    state,
-    mutexes = emptyMap(),
+      mapOf(0 to XcfaProcessState(locs = LinkedList(listOf(loc)), varLookup = LinkedList())),
+    sGlobal = state,
   )
+
+  val mutexes: Map<MutexLock, Map<Int, Int>>
+    get() = mutexState.mutexes
 
   override fun isBottom(): Boolean {
     return bottom || sGlobal.isBottom
@@ -63,133 +69,108 @@ constructor(
     return sGlobal.toExpr()
   }
 
-  fun apply(a: XcfaAction): Pair<XcfaState<S>, XcfaAction> {
+  override fun getWrappedState(): S = sGlobal
+
+  internal fun apply(a: XcfaAction): XcfaState<S> {
     val changes: MutableList<(XcfaState<S>) -> XcfaState<S>> = ArrayList()
-    if (mutexes[""] != null && mutexes[""] != a.pid)
-      return Pair(copy(bottom = true), a.withLabel(SequenceLabel(listOf(NopLabel))))
+    if (mutexes[ATOMIC_MUTEX]?.keys?.any { it != a.pid } == true) {
+      return copy(bottom = true)
+    }
 
     val processState = processes[a.pid]
     checkNotNull(processState)
     check(processState.locs.peek() == a.source)
     val newProcesses: MutableMap<Int, XcfaProcessState> = LinkedHashMap(processes)
-    newProcesses[a.pid] = checkNotNull(processes[a.pid]?.withNewLoc(a.target))
+    newProcesses[a.pid] = processes[a.pid]!!.withNewLoc(a.target)
     if (processes != newProcesses) {
       changes.add { state -> state.withProcesses(newProcesses) }
     }
 
-    val newLabels =
-      a.edge.getFlatLabels().filter {
-        when (it) {
-          is FenceLabel ->
-            it.labels
-              .forEach { label ->
-                when (label) {
-                  "ATOMIC_BEGIN" -> changes.add { it.enterMutex("", a.pid) }
-                  "ATOMIC_END" -> changes.add { it.exitMutex("", a.pid) }
-                  in Regex("mutex_lock\\((.*)\\)") ->
-                    changes.add { state ->
-                      state.enterMutex(
-                        label.substring("mutex_lock".length + 1, label.length - 1),
-                        a.pid,
-                      )
-                    }
+    a.edge.getFlatLabels().forEach { label ->
+      when (label) {
+        is FenceLabel -> {
+          when (label) {
+            is AtomicBeginLabel,
+            is MutexLockLabel,
+            is RWLockReadLockLabel,
+            is RWLockWriteLockLabel -> changes.add { it.enterMutex(label, a.pid) }
 
-                  in Regex("mutex_unlock\\((.*)\\)") ->
-                    changes.add { state ->
-                      state.exitMutex(
-                        label.substring("mutex_unlock".length + 1, label.length - 1),
-                        a.pid,
-                      )
-                    }
+            is AtomicEndLabel,
+            is MutexUnlockLabel,
+            is RWLockUnlockLabel -> changes.add { it.exitMutex(label, a.pid) }
 
-                  in Regex("start_cond_wait\\((.*)\\)") -> {
-                    val args =
-                      label.substring("start_cond_wait".length + 1, label.length - 1).split(",")
-                    changes.add { state -> state.enterMutex(args[0], -1) }
-                    changes.add { state -> state.exitMutex(args[1], a.pid) }
-                  }
-
-                  in Regex("cond_wait\\((.*)\\)") -> {
-                    val args = label.substring("cond_wait".length + 1, label.length - 1).split(",")
-                    changes.add { state -> state.enterMutex(args[0], a.pid) }
-                    changes.add { state -> state.exitMutex(args[0], a.pid) }
-                    changes.add { state -> state.enterMutex(args[1], a.pid) }
-                  }
-
-                  in Regex("cond_signal\\((.*)\\)") ->
-                    changes.add { state ->
-                      state.exitMutex(
-                        label.substring("cond_signal".length + 1, label.length - 1),
-                        -1,
-                      )
-                    }
-
-                  "pthread_exit" -> {
-                    if (processState.locs.size > 1)
-                      error("pthread_exit not allowed in invoked function")
-                  }
-
-                  else -> error("Unknown fence label $label")
+            is MutexTryLockLabel -> {
+              check(label.successful != null) {
+                "MutexTryLockLabel success must be encoded by the LTS."
+              }
+              changes.add { state ->
+                val newState = state.enterMutex(label, a.pid)
+                when {
+                  newState.isBottom == label.successful -> state.copy(bottom = true) // disabled
+                  newState.isBottom -> state // mutex lock did not succeed
+                  else -> newState // mutex lock succeeded
                 }
               }
-              .let { false }
-
-          is InvokeLabel -> {
-            val proc =
-              xcfa?.procedures?.find { proc -> proc.name == it.name }
-                ?: error("No such method ${it.name}.")
-            val returnStmt =
-              SequenceLabel(
-                proc.params
-                  .withIndex()
-                  .filter { it.value.second != ParamDirection.IN }
-                  .map { iVal ->
-                    AssignStmtLabel(
-                      it.params[iVal.index] as RefExpr<*>,
-                      cast(iVal.value.first.ref, iVal.value.first.type),
-                      metadata = it.metadata,
-                    )
-                  }
-              )
-            changes.add { state ->
-              state.invokeFunction(a.pid, proc, returnStmt, proc.params.toMap(), it.tempLookup)
             }
-            false
           }
-
-          is ReturnLabel -> changes.add { state -> state.returnFromFunction(a.pid) }.let { true }
-
-          is JoinLabel -> {
-            changes.add { state -> state.enterMutex("${threadLookup[it.pidVar]}", a.pid) }
-            changes.add { state -> state.exitMutex("${threadLookup[it.pidVar]}", a.pid) }
-            false
-          }
-
-          is NondetLabel -> true
-          NopLabel -> false
-          is ReadLabel -> error("Read/Write labels not yet supported")
-          is SequenceLabel -> true
-          is StartLabel -> changes.add { state -> state.start(it) }.let { true }
-          is StmtLabel -> true
-          is WriteLabel -> error("Read/Write labels not yet supported")
         }
-      }
 
-    changes.add { state ->
-      if (checkNotNull(state.processes[a.pid]).locs.isEmpty()) state.endProcess(a.pid) else state
+        is InvokeLabel -> {
+          if (label.isLibraryFunction) {
+            changes.add { state ->
+              state.copy(mutexState = state.mutexState.apply(label, state.sGlobal))
+            }
+            return@forEach
+          }
+          val proc =
+            xcfa?.procedures?.find { proc -> proc.name == label.name }
+              ?: error("No such method ${label.name}.")
+          val returnStmt =
+            SequenceLabel(
+              proc.params
+                .withIndex()
+                .filter { it.value.second != ParamDirection.IN }
+                .map { iVal ->
+                  AssignStmtLabel(
+                    label.params[iVal.index] as RefExpr<*>,
+                    cast(iVal.value.first.ref, iVal.value.first.type),
+                    metadata = label.metadata,
+                  )
+                }
+            )
+          changes.add { state ->
+            state.invokeFunction(a.pid, proc, returnStmt, proc.params.toMap(), label.tempLookup)
+          }
+        }
+
+        is ReturnLabel -> changes.add { state -> state.returnFromFunction(a.pid) }
+
+        is StartLabel -> changes.add { state -> state.start(label, a.pid) }
+        is JoinLabel -> {
+          changes.add { state ->
+            // joining a thread that was never started is a no-op (there is nothing to wait
+            // for); only block while a started thread is still running
+            val joinedPid = state.threadLookup[label.pidVar]
+            if (joinedPid != null && joinedPid in state.processes) copy(bottom = true) else state
+          }
+        }
+
+        else -> {}
+      }
     }
 
-    return Pair(
-      changes.fold(this) { current, change -> change(current) },
-      a.withLabel(SequenceLabel(newLabels)),
-    )
+    changes.add { state ->
+      if (state.processes[a.pid]!!.locs.isEmpty()) state.endProcess(a.pid) else state
+    }
+
+    return changes.fold(this) { current, change -> change(current) }
   }
 
-  private fun start(startLabel: StartLabel): XcfaState<S> {
+  private fun start(startLabel: StartLabel, startingPid: Int): XcfaState<S> {
     val newProcesses: MutableMap<Int, XcfaProcessState> = LinkedHashMap(processes)
     val newThreadLookup: MutableMap<VarDecl<*>, Int> = LinkedHashMap(threadLookup)
 
-    val procedure = checkNotNull(xcfa?.procedures?.find { it.name == startLabel.name })
+    val procedure = xcfa?.procedures?.find { it.name == startLabel.name }!!
     val paramList = procedure.params.toMap()
     val tempLookup = startLabel.tempLookup
     val returnStmt =
@@ -207,7 +188,7 @@ constructor(
       )
 
     val pid = pidCnt++
-    val lookup = XcfaProcessState.createLookup(procedure, "T$pid", "")
+    val lookup = procedure.createLookup("T$pid")
     newThreadLookup[startLabel.pidVar] = pid
     newProcesses[pid] =
       XcfaProcessState(
@@ -249,18 +230,19 @@ constructor(
             )
           ),
       )
-    val newMutexes = LinkedHashMap(mutexes)
-    newMutexes["$pid"] = pid
 
-    return copy(processes = newProcesses, threadLookup = newThreadLookup, mutexes = newMutexes)
+    newProcesses[startingPid] =
+      newProcesses[startingPid]!!.let {
+        it.copy(invokeParameterCounter = it.invokeParameterCounter + 1)
+      }
+
+    return copy(processes = newProcesses, threadLookup = newThreadLookup)
   }
 
   private fun endProcess(pid: Int): XcfaState<S> {
     val newProcesses: MutableMap<Int, XcfaProcessState> = LinkedHashMap(processes)
     newProcesses.remove(pid)
-    val newMutexes = LinkedHashMap(mutexes)
-    newMutexes.remove("$pid")
-    return copy(processes = newProcesses, mutexes = newMutexes)
+    return copy(processes = newProcesses)
   }
 
   private fun invokeFunction(
@@ -271,32 +253,30 @@ constructor(
     tempLookup: Map<VarDecl<*>, VarDecl<*>>,
   ): XcfaState<S> {
     val newProcesses: MutableMap<Int, XcfaProcessState> = LinkedHashMap(processes)
-    newProcesses[pid] =
-      checkNotNull(processes[pid]?.enterFunction(proc, returnStmt, paramList, tempLookup))
+    newProcesses[pid] = processes[pid]?.enterFunction(proc, returnStmt, paramList, tempLookup)!!
     return copy(processes = newProcesses)
   }
 
   private fun returnFromFunction(pid: Int): XcfaState<S> {
     val newProcesses: MutableMap<Int, XcfaProcessState> = LinkedHashMap(processes)
-    newProcesses[pid] = checkNotNull(processes[pid]?.exitFunction())
+    newProcesses[pid] = processes[pid]?.exitFunction()!!
     return copy(processes = newProcesses)
   }
 
-  fun enterMutex(key: String, pid: Int): XcfaState<S> {
-    if (mutexes.keys.any { it == key && mutexes[it] != pid }) return copy(bottom = true)
+  private fun enterMutex(label: FenceLabel, pid: Int): XcfaState<S> =
+    mutexState.enter(label, pid, sGlobal)?.let { copy(mutexState = it) } ?: copy(bottom = true)
 
-    val newMutexes = LinkedHashMap(mutexes)
-    newMutexes[key] = pid
-    return copy(mutexes = newMutexes)
-  }
-
-  fun exitMutex(key: String, pid: Int): XcfaState<S> {
-    val newMutexes = LinkedHashMap(mutexes)
-    newMutexes.remove(key, pid)
-    return copy(mutexes = newMutexes)
-  }
+  private fun exitMutex(label: FenceLabel, pid: Int): XcfaState<S> =
+    copy(mutexState = mutexState.exit(label, pid, sGlobal))
 
   private fun withProcesses(nP: Map<Int, XcfaProcessState>): XcfaState<S> {
+    return copy(processes = nP)
+  }
+
+  fun withLocation(pid: Int, loc: XcfaLocation): XcfaState<S> {
+    val nP = processes.toMutableMap()
+    nP[pid] =
+      nP[pid]?.withNewLoc(loc) ?: XcfaProcessState(locs = LinkedList(listOf(loc)), LinkedList())
     return copy(processes = nP)
   }
 
@@ -317,9 +297,11 @@ data class XcfaProcessState(
     LinkedList(listOf(Pair(NopLabel, NopLabel))),
   val paramsInitialized: Boolean = false,
   val prefix: String = "",
+  val invokeParameterCounter: Int = 0,
 ) {
 
-  internal var popped: XcfaLocation? =
+  internal var popped:
+    Tuple4<XcfaLocation, Map<VarDecl<*>, VarDecl<*>>, XcfaLabel, Pair<XcfaLabel, XcfaLabel>>? =
     null // stores if the stack was popped due to abstract stack covering
 
   fun withNewLoc(l: XcfaLocation): XcfaProcessState {
@@ -347,7 +329,7 @@ data class XcfaProcessState(
     val returnStmts: LinkedList<XcfaLabel> = LinkedList(returnStmts)
     val paramStmts: LinkedList<Pair<XcfaLabel, XcfaLabel>> = LinkedList(paramStmts)
     deque.push(xcfaProcedure.initLoc)
-    val lookup = createLookup(xcfaProcedure, prefix, "P${procCnt++}")
+    val lookup = xcfaProcedure.createLookup(prefix, "P${procCnt++}")
     varLookup.push(lookup)
     returnStmts.push(returnStmt)
     paramStmts.push(
@@ -386,6 +368,7 @@ data class XcfaProcessState(
       returnStmts = returnStmts,
       paramStmts = paramStmts,
       paramsInitialized = false,
+      invokeParameterCounter = invokeParameterCounter + 1,
     )
   }
 
@@ -398,6 +381,32 @@ data class XcfaProcessState(
     varLookup.pop()
     returnStmts.pop()
     paramStmts.pop()
+    return copy(
+      locs = deque,
+      varLookup = varLookup,
+      returnStmts = returnStmts,
+      paramStmts = paramStmts,
+    )
+  }
+
+  fun pop(): XcfaProcessState {
+    val popped = Tuple4.of(locs.peek(), varLookup.peek(), returnStmts.peek(), paramStmts.peek())
+    return exitFunction().also { it.popped = popped }
+  }
+
+  fun withPopRestored(): XcfaProcessState {
+    val deque = LinkedList(locs)
+    val varLookup = LinkedList(varLookup)
+    val returnStmts = LinkedList(returnStmts)
+    val paramStmts = LinkedList(paramStmts)
+
+    popped?.let { (loc, lookup, returnStmt, paramStmt) ->
+      deque.push(loc)
+      varLookup.push(lookup)
+      returnStmts.push(returnStmt)
+      paramStmts.push(paramStmt)
+    }
+
     return copy(
       locs = deque,
       varLookup = varLookup,
@@ -426,12 +435,11 @@ data class XcfaProcessState(
 
   companion object {
 
-    fun createLookup(
-      proc: XcfaProcedure,
-      threadPrefix: String,
-      procPrefix: String,
+    fun XcfaProcedure.createLookup(
+      threadPrefix: String = "",
+      procPrefix: String = "",
     ): Map<VarDecl<*>, VarDecl<*>> =
-      listOf(proc.params.map { it.first }, proc.vars)
+      listOf(params.map { it.first }, vars)
         .flatten()
         .associateWith {
           val sj = StringJoiner("::")

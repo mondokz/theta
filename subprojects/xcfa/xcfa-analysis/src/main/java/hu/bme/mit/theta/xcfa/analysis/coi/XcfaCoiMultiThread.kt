@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,16 +17,17 @@ package hu.bme.mit.theta.xcfa.analysis.coi
 
 import hu.bme.mit.theta.analysis.LTS
 import hu.bme.mit.theta.analysis.Prec
-import hu.bme.mit.theta.xcfa.collectVarsWithAccessType
-import hu.bme.mit.theta.xcfa.getFlatLabels
-import hu.bme.mit.theta.xcfa.isWritten
 import hu.bme.mit.theta.xcfa.model.StartLabel
 import hu.bme.mit.theta.xcfa.model.XCFA
 import hu.bme.mit.theta.xcfa.model.XcfaEdge
 import hu.bme.mit.theta.xcfa.model.XcfaProcedure
-import hu.bme.mit.theta.xcfa.pointsTo
+import hu.bme.mit.theta.xcfa.utils.collectVarsWithAccessType
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
+import hu.bme.mit.theta.xcfa.utils.isWritten
+import hu.bme.mit.theta.xcfa.utils.pointsTo
+import kotlin.random.Random
 
-class XcfaCoiMultiThread(xcfa: XCFA) : XcfaCoi(xcfa) {
+class XcfaCoiMultiThread(xcfa: XCFA, random: Random) : XcfaCoi(xcfa, random) {
 
   private val startThreads: MutableSet<XcfaEdge> = mutableSetOf()
   private val edgeToProcedure: MutableMap<XcfaEdge, XcfaProcedure> = mutableMapOf()
@@ -112,7 +113,7 @@ class XcfaCoiMultiThread(xcfa: XCFA) : XcfaCoi(xcfa) {
         val visited = mutableSetOf<XcfaEdge>()
 
         while (toVisit.isNotEmpty()) {
-          val visiting = toVisit.removeFirst()
+          val visiting = toVisit.removeAt(0)
           if (isRealObserver(visiting)) return true
 
           visited.add(visiting)

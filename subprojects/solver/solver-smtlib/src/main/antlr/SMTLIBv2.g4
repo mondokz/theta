@@ -56,6 +56,7 @@ specific_success_response
     | get_model_response
     | proof_response
     | get_interpolants_response_smtinterpol
+    | precision_response
     ;
 
 check_sat_response
@@ -143,6 +144,10 @@ assert_statement
 
 vmt_specification
     : ( const_declaration | fun_definition | set_info | assert_statement )*
+    ;
+
+precision_response
+    : proof_funs* (ParOpen CMD_Assert term ParClose)*
     ;
 
 // Parser Rules End
@@ -846,6 +851,8 @@ PK_LtlProperty
 
 UndefinedSymbol:
     Sym (Digit | Sym)*;
+
+SetInfo : ParOpen CMD_SetInfo ~[\r\n]* -> skip;
 
 WS  :  [ \t\r\n]+ -> skip
     ;

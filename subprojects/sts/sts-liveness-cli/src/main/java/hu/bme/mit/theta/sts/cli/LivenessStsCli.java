@@ -27,8 +27,8 @@ import hu.bme.mit.theta.analysis.State;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.bounded.BoundedCheckerBuilderKt;
 import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.L2SMEPass;
 import hu.bme.mit.theta.analysis.expl.ExplPrec;
-import hu.bme.mit.theta.analysis.l2s.MonolithicL2SKt;
 import hu.bme.mit.theta.common.Utils;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
 import hu.bme.mit.theta.common.logging.Logger;
@@ -45,7 +45,7 @@ import hu.bme.mit.theta.sts.STS;
 import hu.bme.mit.theta.sts.aiger.AigerParser2;
 import hu.bme.mit.theta.sts.aiger.AigerToSts;
 import hu.bme.mit.theta.sts.aiger.elements.AigerSystem;
-import hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt;
+import hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter;
 import hu.bme.mit.theta.sts.analysis.config.StsConfig;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
 import hu.bme.mit.theta.sts.dsl.StsDslManager;
@@ -204,7 +204,7 @@ public class LivenessStsCli {
     }
 
     private SafetyResult<?, ? extends Cex> runRLive(final STS sts, final SolverFactory solverFactory) throws Exception {
-        final RLiveChecker<ExplPrec> checker = new RLiveChecker<>(StsToMonolithicExprKt.toMonolithicExpr(sts), new TempChecker<>(), prune, safetyChecker.equals(SafetyChecker.IC3), solverFactory, logger);
+        final RLiveChecker<ExplPrec> checker = new RLiveChecker<>(new StsToMonolithicAdapter(sts).getMonolithicExpr(), new TempChecker<>(), prune, safetyChecker.equals(SafetyChecker.IC3), solverFactory, logger);
         return checker.check();
     }
 
@@ -228,9 +228,9 @@ public class LivenessStsCli {
         for (VarDecl<?> v : sts.getVars()) {
             indexingBuilder.inc(v);
         }
-        var mon = MonolithicL2SKt.createMonolithicL2S(new MonolithicExpr(
+        var mon = new L2SMEPass<>().forward(new MonolithicExpr(
                 sts.getInit(), sts.getTrans(), sts.getProp(), indexingBuilder.build()
-        ));
+        )).getTransformOut();
 
         switch (safetyChecker) {
             case CEGAR:
@@ -251,7 +251,7 @@ public class LivenessStsCli {
     private SafetyResult<?, ? extends Cex> runL2SWithCegar(final MonolithicExpr mon, final STS sts, final SolverFactory solverFactory) throws Exception {
         StsConfig<? extends State, ? extends Action, ? extends Prec> config =
                 new StsConfigBuilder(StsConfigBuilder.Domain.EXPL, StsConfigBuilder.Refinement.FW_BIN_ITP, Z3LegacySolverFactory.getInstance())
-                        .build(StsToMonolithicExprKt.fromMonolithicExpr(mon));
+                        .build(new STS(mon.getInitExpr(), mon.getTransExpr(), mon.getPropExpr()));
 
         return config.check();
     }
@@ -260,8 +260,6 @@ public class LivenessStsCli {
         return BoundedCheckerBuilderKt.buildBMC(
                 mon,
                 solverFactory.createSolver(),
-                val -> StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger
         ).check();
     }
@@ -271,8 +269,6 @@ public class LivenessStsCli {
                 mon,
                 solverFactory.createSolver(),
                 solverFactory.createSolver(),
-                val -> StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger
         ).check();
     }
@@ -282,8 +278,6 @@ public class LivenessStsCli {
                 mon,
                 solverFactory.createSolver(),
                 solverFactory.createItpSolver(),
-                val -> StsToMonolithicExprKt.valToState(sts, val),
-                (val1, val2) -> StsToMonolithicExprKt.valToAction(sts, val1, val2),
                 logger
         ).check();
     }

@@ -13,6 +13,18 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
+plugins {
+    id("com.gradleup.nmcp.settings") version "1.5.0"
+}
+
+nmcpSettings {
+    centralPortal {
+        username = System.getenv("OSSRH_USERNAME")
+        password = System.getenv("OSSRH_PASSWORD")
+        publishingType = "AUTOMATIC"
+    }
+}
+
 rootProject.name = "theta"
 
 include(
@@ -23,14 +35,17 @@ include(
     "common/multi-tests",
     "common/ltl",
     "common/ltl-cli",
+    "common/ctl",
     "common/rlive",
-    "common/rlive-cli",
 
+    "frontends/btor2-frontend",
     "frontends/c-frontend",
-    "frontends/petrinet-frontend/petrinet-model",
-    "frontends/petrinet-frontend/petrinet-analysis",
-    "frontends/petrinet-frontend/petrinet-xsts",
+    "frontends/petrinet-model",
+    "frontends/petrinet-analysis",
+    "frontends/petrinet-xsts",
+    "frontends/dve-frontend",
     "frontends/chc-frontend",
+    "frontends/svlib-frontend",
     "frontends/llvm",
 
     "cfa/cfa",
@@ -45,6 +60,7 @@ include(
     "xcfa/xcfa",
     "xcfa/cat",
     "xcfa/c2xcfa",
+    "xcfa/btor2xcfa",
     "xcfa/litmus2xcfa",
     "xcfa/llvm2xcfa",
     "xcfa/xcfa2chc",
@@ -60,6 +76,7 @@ include(
     "xsts/xsts-cli",
 
     "solver/solver",
+    "solver/solver-eldarica",
     "solver/solver-z3",
     "solver/solver-z3-legacy",
     "solver/solver-javasmt",

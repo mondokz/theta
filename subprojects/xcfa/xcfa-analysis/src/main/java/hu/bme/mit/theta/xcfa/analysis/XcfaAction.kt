@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
  */
 package hu.bme.mit.theta.xcfa.analysis
 
+import hu.bme.mit.theta.analysis.algorithm.bounded.ReversibleAction
 import hu.bme.mit.theta.analysis.ptr.PtrAction
 import hu.bme.mit.theta.analysis.ptr.WriteTriples
 import hu.bme.mit.theta.core.stmt.Stmt
@@ -28,7 +29,7 @@ constructor(
   val edge: XcfaEdge,
   private val lastWrites: WriteTriples = emptyMap(),
   private val nextCnt: Int = 0,
-) : PtrAction(lastWrites, nextCnt) {
+) : PtrAction(lastWrites, nextCnt), ReversibleAction {
 
   val source: XcfaLocation = edge.source
   val target: XcfaLocation = edge.target
@@ -48,12 +49,16 @@ constructor(
   override val stmtList: List<Stmt>
     get() = stmts
 
+  override fun reverse(): ReversibleAction {
+    return XcfaAction(pid, XcfaEdge(target, source, label, edge.metadata))
+  }
+
   override fun toString(): String {
     return "$pid: $source -> $target [${getStmts()}]"
   }
 
   fun withLabel(sequenceLabel: SequenceLabel): XcfaAction {
-    return XcfaAction(pid, source, target, sequenceLabel, edge.metadata, nextCnt = nextCnt)
+    return XcfaAction(pid, source, target, sequenceLabel, edge.metadata, lastWrites, nextCnt)
   }
 
   fun withLastWrites(writeTriples: WriteTriples, nextCnt: Int): XcfaAction {

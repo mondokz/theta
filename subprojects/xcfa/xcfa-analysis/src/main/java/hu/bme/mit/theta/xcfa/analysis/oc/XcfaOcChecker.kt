@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,537 +20,608 @@ import hu.bme.mit.theta.analysis.EmptyCex
 import hu.bme.mit.theta.analysis.algorithm.EmptyProof
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult
+import hu.bme.mit.theta.analysis.algorithm.oc.BooleanGlobalRelation
+import hu.bme.mit.theta.analysis.algorithm.oc.Event
 import hu.bme.mit.theta.analysis.algorithm.oc.EventType
 import hu.bme.mit.theta.analysis.algorithm.oc.OcChecker
-import hu.bme.mit.theta.analysis.algorithm.oc.Relation
-import hu.bme.mit.theta.analysis.algorithm.oc.RelationType
 import hu.bme.mit.theta.analysis.unit.UnitPrec
 import hu.bme.mit.theta.common.exception.NotSolvableException
 import hu.bme.mit.theta.common.logging.Logger
-import hu.bme.mit.theta.core.decl.ConstDecl
 import hu.bme.mit.theta.core.decl.Decls
-import hu.bme.mit.theta.core.decl.IndexedConstDecl
 import hu.bme.mit.theta.core.decl.VarDecl
-import hu.bme.mit.theta.core.stmt.AssignStmt
-import hu.bme.mit.theta.core.stmt.AssumeStmt
-import hu.bme.mit.theta.core.stmt.HavocStmt
-import hu.bme.mit.theta.core.stmt.MemoryAssignStmt
+import hu.bme.mit.theta.core.model.Valuation
 import hu.bme.mit.theta.core.type.Expr
-import hu.bme.mit.theta.core.type.Type
 import hu.bme.mit.theta.core.type.abstracttype.AbstractExprs.Eq
-import hu.bme.mit.theta.core.type.anytype.Dereference
-import hu.bme.mit.theta.core.type.anytype.RefExpr
+import hu.bme.mit.theta.core.type.booltype.AndExpr
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.*
+import hu.bme.mit.theta.core.type.booltype.BoolLitExpr
 import hu.bme.mit.theta.core.type.booltype.BoolType
-import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
-import hu.bme.mit.theta.core.utils.ExprUtils
-import hu.bme.mit.theta.core.utils.TypeUtils.cast
-import hu.bme.mit.theta.core.utils.indexings.VarIndexingFactory
+import hu.bme.mit.theta.core.type.booltype.NotExpr
+import hu.bme.mit.theta.core.type.booltype.OrExpr
+import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.solver.AssumingSolver
+import hu.bme.mit.theta.solver.InterruptibleSolver
 import hu.bme.mit.theta.solver.Solver
+import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverStatus
-import hu.bme.mit.theta.xcfa.*
+import hu.bme.mit.theta.xcfa.ErrorDetection.DATA_RACE
+import hu.bme.mit.theta.xcfa.XcfaProperty
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
-import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.analysis.oc.XcfaOcMemoryConsistencyModel.SC
+import hu.bme.mit.theta.xcfa.model.XCFA
+import hu.bme.mit.theta.xcfa.model.optimizeFurther
 import hu.bme.mit.theta.xcfa.passes.*
+import hu.bme.mit.theta.xcfa.passes.concurrency.MutexToVarPass
+import hu.bme.mit.theta.xcfa.passes.loops.SpinLoopEffectPass
+import hu.bme.mit.theta.xcfa.passes.loops.UnrollCut
+import hu.bme.mit.theta.xcfa.passes.loops.UnrollPass
+import hu.bme.mit.theta.xcfa.passes.memory.ReferenceElimination
+import hu.bme.mit.theta.xcfa.passes.structure.AssumeFalseRemovalPass
+import java.util.IdentityHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.measureTime
 
-private val Expr<*>.vars
-  get() = ExprUtils.getVars(this)
+private const val MAX_AUTO_CONFLICT_RFS = 5000
 
+private const val ASSERTION_CHUNK_SIZE = 4096
+
+/**
+ * The least time an exit query of a round gets once the round has found an exit to deepen. Such a
+ * query only decides which other cuts to deepen now: a stopped one is asked again in the next
+ * round.
+ */
+private val MIN_EXIT_QUERY_BUDGET = 30.seconds
+
+private val budgetTimer: ScheduledExecutorService by lazy {
+  Executors.newSingleThreadScheduledExecutor {
+    Thread(it, "oc-exit-query-budget").apply { isDaemon = true }
+  }
+}
+
+/**
+ * Bounded OC checking; IDL under SC checks data races natively. With [maxExitQueries] != 0 (< 0: no
+ * limit), only the cut points whose [unroll exits][UnrollCut] are reachable are unrolled deeper.
+ */
 class XcfaOcChecker(
-  xcfa: XCFA,
-  decisionProcedure: OcDecisionProcedureType,
+  private val xcfa: XCFA,
+  private val property: XcfaProperty,
+  private val parseContext: ParseContext,
+  private val decisionProcedure: OcDecisionProcedureType,
+  private val solverFactory: SolverFactory,
   private val logger: Logger,
-  conflictInput: String?,
   private val outputConflictClauses: Boolean,
-  nonPermissiveValidation: Boolean,
-  private val autoConflictConfig: AutoConflictFinderConfig,
+  autoConflictConfig: AutoConflictFinderConfig,
+  autoConflictBound: Int,
+  private val memoryModel: XcfaOcMemoryConsistencyModel = SC,
   private val acceptUnreliableSafe: Boolean = false,
+  private val forceUnrollBoundStart: Int = 2,
+  private val forceUnrollBoundEnd: Int = 2,
+  private val forceUnrollBoundStep: Int = 1,
+  private val maxExitQueries: Int = -1,
 ) : SafetyChecker<EmptyProof, Cex, XcfaPrec<UnitPrec>> {
 
-  private val xcfa = xcfa.optimizeFurther(OcExtraPasses())
+  init {
+    check(decisionProcedure.supportsProperty(property.verifiedProperty, memoryModel)) {
+      "Unsupported property by OC checker: $property. Consider using a specification" +
+        "transformation."
+    }
+  }
 
-  private var indexing = VarIndexingFactory.indexing(0)
-  private val localVars = mutableMapOf<VarDecl<*>, MutableMap<Int, VarDecl<*>>>()
-  private val memoryDecl = Decls.Var("__oc_checker_memory_declaration__", Int())
+  // cuts made before this checker (e.g. by the frontend) have no exit locations to query
+  private val cutWithoutExits = xcfa.unsafeUnrollUsed
 
-  private val threads = mutableSetOf<Thread>()
-  private val events = mutableMapOf<VarDecl<*>, MutableMap<Int, MutableList<E>>>()
-  private val violations = mutableListOf<Violation>() // OR!
-  private val branchingConditions = mutableListOf<Expr<BoolType>>()
-  private val pos = mutableListOf<R>()
-  private val rfs = mutableMapOf<VarDecl<*>, MutableSet<R>>()
-  private val wss = mutableMapOf<VarDecl<*>, MutableSet<R>>()
+  private val conflictFinder = autoConflictConfig.conflictFinder(autoConflictBound)
 
-  private val ocChecker: OcChecker<E> =
-    if (conflictInput == null) decisionProcedure.checker()
-    else
-      XcfaOcCorrectnessValidator(
-        decisionProcedure,
-        conflictInput,
-        threads,
-        !nonPermissiveValidation,
-        logger,
+  /**
+   * Whether a round that is deepened anyway may skip the proof of the property: its first exit
+   * query then also asks for a violation, so a round without reached exits still decides it.
+   */
+  private val deferProofs = decisionProcedure == OcDecisionProcedureType.IDL && maxExitQueries != 0
+
+  /**
+   * The property is still checked on its own in exponentially spaced rounds, to find violations.
+   */
+  private fun isProofRound(round: Int) =
+    round <= 2 || (Integer.bitCount(round) == 1 && Integer.numberOfTrailingZeros(round) % 2 == 1)
+
+  override fun check(prec: XcfaPrec<UnitPrec>?): SafetyResult<EmptyProof, Cex> {
+    // A negative upper bound means "unbounded": keep deepening the force-unroll bound (BMC-style)
+    // until a reliable result is found or resources run out.
+    val unbounded = forceUnrollBoundEnd < 0
+    require(forceUnrollBoundStep > 0) { "Force unroll bound step must be positive." }
+    require(unbounded || forceUnrollBoundStart <= forceUnrollBoundEnd) {
+      "Empty unroll bound range: $forceUnrollBoundStart..$forceUnrollBoundEnd"
+    }
+    var bound = forceUnrollBoundStart
+    val bounds = mutableMapOf<String, Int>()
+    fun deepened(reached: Set<String>) =
+      reached
+        .filter { UnrollCut.of(it).deepenable }
+        .associateWith { (bounds[it] ?: forceUnrollBoundStart) + forceUnrollBoundStep }
+        .filterValues { unbounded || it <= forceUnrollBoundEnd }
+    fun deepenable(key: String) = deepened(setOf(key)).isNotEmpty()
+    var rounds = 0
+    while (unbounded || bound <= forceUnrollBoundEnd) {
+      logger.mainStep(
+        "\nChecking with force loop unroll bound: $bound" +
+          if (bounds.isEmpty()) "" else " (deepened: $bounds)"
       )
-
-  override fun check(prec: XcfaPrec<UnitPrec>?): SafetyResult<EmptyProof, Cex> =
-    let {
-        if (xcfa.initProcedures.size > 1) exit("multiple entry points")
-
-        logger.writeln(Logger.Level.MAINSTEP, "Adding constraints...")
-        xcfa.initProcedures.forEach { ThreadProcessor(Thread(procedure = it.first)).process() }
-        addCrossThreadRelations()
-        if (!addToSolver(ocChecker.solver)) return@let SafetyResult.safe(EmptyProof.getInstance())
-
-        // "Manually" add some conflicts
-        logger.writeln(
-          Logger.Level.INFO,
-          "Auto conflict time (ms): " +
-            measureTime {
-                val conflicts = findAutoConflicts(threads, events, rfs, autoConflictConfig, logger)
-                ocChecker.solver.add(conflicts.map { Not(it.expr) })
-                logger.writeln(Logger.Level.INFO, "Auto conflicts: ${conflicts.size}")
-              }
-              .inWholeMilliseconds,
-        )
-
-        logger.writeln(Logger.Level.MAINSTEP, "Start checking...")
-        val status: SolverStatus?
-        val checkerTime = measureTime { status = ocChecker.check(events, pos, rfs, wss) }
-        if (ocChecker !is XcfaOcCorrectnessValidator)
-          logger.writeln(Logger.Level.INFO, "Solver time (ms): ${checkerTime.inWholeMilliseconds}")
-        logger.writeln(
-          Logger.Level.INFO,
-          "Propagated clauses: ${ocChecker.getPropagatedClauses().size}",
-        )
-
-        ocChecker.solver.statistics.let {
-          logger.writeln(Logger.Level.INFO, "Solver statistics:")
-          it.forEach { (k, v) -> logger.writeln(Logger.Level.INFO, "$k: $v") }
-        }
-        when {
-          status?.isUnsat == true -> {
-            if (outputConflictClauses)
-              System.err.println(
-                "Conflict clause output time (ms): ${
-                        measureTime {
-                            ocChecker.getPropagatedClauses().forEach { System.err.println("CC: $it") }
-                        }.inWholeMilliseconds
-                    }"
-              )
-            SafetyResult.safe(EmptyProof.getInstance())
+      rounds++
+      val (result, reached) =
+        Round(unroll(bound, bounds)).use { round ->
+          val deferred =
+            deferProofs &&
+              !isProofRound(rounds) &&
+              round.xcfa.unsafeUnrollUsed &&
+              !acceptUnreliableSafe
+          val early = if (deferred) round.reachedExits(::deepenable, withViolation = true) else null
+          round.violation?.let {
+            logger.mainStep("OC checker result: $it")
+            return it
           }
-
-          status?.isSat == true -> {
-            if (ocChecker is XcfaOcCorrectnessValidator)
-              return SafetyResult.unsafe(EmptyCex.getInstance(), EmptyProof.getInstance())
-            val trace =
-              XcfaOcTraceExtractor(xcfa, ocChecker, threads, events, violations, pos).trace
-            SafetyResult.unsafe<EmptyProof, Cex>(trace, EmptyProof.getInstance())
+          // without a deeper round to follow, this round has to decide the property itself
+          if (early != null && (round.propertyProved || deepened(early).isNotEmpty())) {
+            return@use SafetyResult.safe<EmptyProof, Cex>(EmptyProof.getInstance()) to early
           }
-
-          else -> SafetyResult.unknown()
+          val result = round.checkProperty()
+          if (!result.isSafe || !round.xcfa.unsafeUnrollUsed || acceptUnreliableSafe) {
+            logger.mainStep("OC checker result: $result")
+            return result
+          }
+          // not a verdict yet, so not logged in the form that readers of the output take for one
+          logger.mainStep("No violation within the unroll bounds.")
+          if (maxExitQueries == 0) return@use result to null
+          logger.mainStep("Incomplete loop unroll used: checking whether the bounds are reached...")
+          result to (early ?: round.reachedExits(::deepenable))
         }
+      if (reached == null) {
+        logger.mainStep("Incomplete loop unroll bound ($bound) used: safe result is unreliable.")
+        bound += forceUnrollBoundStep
+        continue
       }
-      .also {
-        logger.writeln(Logger.Level.MAINSTEP, "OC checker result: $it")
-        if (it.isSafe && xcfa.unsafeUnrollUsed && !acceptUnreliableSafe) {
-          logger.writeln(
-            Logger.Level.MAINSTEP,
-            "Incomplete loop unroll used: safe result is unreliable.",
+      if (reached.isEmpty() && !cutWithoutExits) {
+        logger.mainStep("No unroll bound is reached: the safe result is reliable.")
+        return result
+      }
+      logger.mainStep("Unroll bounds reached at: $reached")
+      val deepened = deepened(reached)
+      if (deepened.isEmpty()) break
+      bounds.putAll(deepened)
+    }
+
+    logger.mainStep(SafetyResult.unknown<EmptyProof, Cex>().toString())
+    throw NotSolvableException()
+  }
+
+  private fun unroll(bound: Int, bounds: Map<String, Int>): XCFA {
+    // Force loop unroll for BMC. Re-running the pass per bound is the point: each escalation
+    // expands loops -- and recursive calls, which need parseContext for the parameter assignments
+    // -- one level deeper, which inlining, a one-shot pass, cannot do.
+    val xcfa =
+      xcfa.optimizeFurther(
+        ProcedurePassManager(
+          listOf(
+            SpinLoopEffectPass(property),
+            UnrollPass(
+              bound,
+              parseContext = parseContext,
+              specificRecursionUnrollLimit = bound,
+              cutBounds = bounds,
+              markUnrollExits = maxExitQueries != 0,
+            ),
+            // recursive calls are spliced in only now, and their arguments can be computed
+            // addresses
+            ReferenceElimination(parseContext),
+            AssumeFalseRemovalPass(property),
+            MutexToVarPass(),
           )
-          logger.writeln(Logger.Level.RESULT, SafetyResult.unknown<EmptyProof, Cex>().toString())
-          throw NotSolvableException()
-        }
-      }
-
-  private inner class ThreadProcessor(private val thread: Thread) {
-
-    private val pid = thread.pid
-    private var last = listOf<E>()
-    private var guard = setOf<Expr<BoolType>>()
-    private lateinit var lastWrites: MutableMap<VarDecl<*>, Set<E>>
-    private val memoryWrites = mutableSetOf<E>()
-    private lateinit var edge: XcfaEdge
-    private var inEdge = false
-    private var atomicEntered: Boolean? = null
-    private val multipleUsePidVars = mutableSetOf<VarDecl<*>>()
-
-    fun event(d: VarDecl<*>, type: EventType, varPid: Int? = null): List<E> {
-      check(!inEdge || last.size == 1)
-      val decl = d.threadVar(varPid ?: pid)
-      val useLastClk = inEdge || atomicEntered == true
-      val e =
-        if (useLastClk) E(decl.getNewIndexed(), type, guard, pid, edge, last.first().clkId)
-        else E(decl.getNewIndexed(), type, guard, pid, edge)
-      last.forEach { po(it, e) }
-      inEdge = true
-      if (atomicEntered == false) atomicEntered = true
-      when (type) {
-        EventType.READ -> lastWrites[decl]?.forEach { rfs.add(RelationType.RF, it, e) }
-        EventType.WRITE -> lastWrites[decl] = setOf(e)
-      }
-      events.getOrPut(decl) { mutableMapOf() }.getOrPut(pid) { mutableListOf() }.add(e)
-      return listOf(e)
-    }
-
-    fun memoryEvent(
-      deref: Dereference<*, *, *>,
-      consts: Map<Any, ConstDecl<*>>,
-      type: EventType,
-    ): List<E> {
-      check(!inEdge || last.size == 1)
-      val array = deref.array.with(consts)
-      val offset = deref.offset.with(consts)
-      val useLastClk = inEdge || atomicEntered == true
-      val e =
-        if (useLastClk)
-          E(memoryDecl.getNewIndexed(), type, guard, pid, edge, last.first().clkId, array, offset)
-        else E(memoryDecl.getNewIndexed(), type, guard, pid, edge, array = array, offset = offset)
-      last.forEach { po(it, e) }
-      inEdge = true
-      if (atomicEntered == false) atomicEntered = true
-      when (type) {
-        EventType.READ -> memoryWrites.forEach { rfs.add(RelationType.RF, it, e) }
-        EventType.WRITE -> memoryWrites.add(e)
-      }
-      events.getOrPut(memoryDecl) { mutableMapOf() }.getOrPut(pid) { mutableListOf() }.add(e)
-      return listOf(e)
-    }
-
-    fun <T : Type> Expr<T>.toEvents(
-      consts: Map<Any, ConstDecl<*>>? = null,
-      update: Boolean = true,
-    ): Map<Any, ConstDecl<*>> {
-      val mutConsts = consts?.toMutableMap() ?: mutableMapOf()
-      vars.forEach {
-        last = event(it, EventType.READ)
-        if (update) mutConsts[it] = last.first().const
-      }
-      dereferences.forEach {
-        last = memoryEvent(it, mutConsts, EventType.READ)
-        if (update) mutConsts[it] = last.first().const
-      }
-      return mutConsts
-    }
-
-    fun process() {
-      threads.add(thread)
-      val waitList = mutableSetOf<SearchItem>()
-      val toVisit =
-        mutableSetOf(
-          SearchItem(thread.procedure.initLoc).apply {
-            guards.add(thread.guard)
-            thread.startEvent?.let { lastEvents.add(it) }
-            this.lastWrites.add(thread.lastWrites)
-          }
         )
+      )
+    logger.info("  -> unsafe unroll ${if (xcfa.unsafeUnrollUsed) "" else "NOT"} used")
+    return xcfa
+  }
 
-      while (toVisit.isNotEmpty()) {
-        val current = toVisit.first()
-        toVisit.remove(current)
-        check(current.incoming == current.loc.incomingEdges.size)
-        check(current.incoming == current.guards.size || current.loc.initial)
-        // lastEvents intentionally skipped
-        check(current.incoming == current.lastWrites.size || current.loc.initial)
-        check(current.incoming == current.threadLookups.size)
-        check(current.incoming == current.atomics.size)
-        check(
-          current.atomics.all { it == current.atomics.first() } ||
-            current.loc.error ||
-            (current.loc.outgoingEdges.let {
-              it.size == 1 &&
-                it.first().let { e -> e.label.getFlatLabels().isEmpty() && e.target.error }
-            })
-        )
+  /** The queries on the event graph of one unrolling of the XCFA. */
+  private inner class Round(val xcfa: XCFA) : AutoCloseable {
 
-        if (current.loc.error) {
-          val errorGuard = Or(current.lastEvents.map { it.guard.toAnd() })
-          violations.add(Violation(current.loc, pid, errorGuard, current.lastEvents))
-          continue
+    private val eg: XcfaToEventGraph.EventGraph
+
+    private val ppos: BooleanGlobalRelation
+
+    private val wss: Map<VarDecl<*>, Set<R>>
+
+    /** Ordering conflicts of this event graph, valid for every query of the round. */
+    private val lemmas = linkedSetOf<Expr<BoolType>>()
+
+    private val checker = decisionProcedure.checker(solverFactory, memoryModel)
+
+    init {
+      logger.mainStep("Creating event graph...")
+      eg =
+        XcfaToEventGraph(
+            xcfa,
+            parseContext,
+            property.verifiedProperty,
+            memoryModel == SC,
+            // the Z3 propagator crashes if its first check is an exit query under a solver scope
+            decisionProcedure != OcDecisionProcedureType.PROPAGATOR,
+          )
+          .create()
+      logger.info(
+        "Event graph: ${eg.events.values.sumOf { it.values.sumOf { e -> e.size } }} events," +
+          " ${eg.rfs.values.sumOf { it.size }} read-from candidates," +
+          " ${eg.violations.size} violations"
+      )
+      memoryModel.filter(eg.events, eg.pos, eg.wss).let { (ppos, wss) ->
+        this.ppos = ppos
+        this.wss = wss
+      }
+      logStatistics()
+    }
+
+    private fun logStatistics() {
+      val events = eg.events.mapValues { it.value.values.flatten() }
+      val memory = events.filterKeys { it in eg.memoryDecls }.values.flatten()
+      val all = events.values.flatten()
+      fun counts(es: List<E>) =
+        "${es.count { it.type == EventType.READ }} reads, ${es.count { it.type == EventType.WRITE }} writes"
+      logger.info(
+        "Event graph: ${counts(all)} of ${events.size} variables (memory: ${counts(memory)}); " +
+          "${eg.rfs.values.sumOf { it.size }} read-from and ${wss.values.sumOf { it.size }} " +
+          "write-order candidates; ${Event.clkSize} clocks; ${eg.unrollExits.size} unroll exits"
+      )
+      eg.rfs.entries
+        .sortedByDescending { it.value.size }
+        .take(4)
+        .forEach { (v, rfs) ->
+          logger.info("  ${v.name}: ${counts(events[v].orEmpty())}, ${rfs.size} read-from")
         }
+    }
 
-        if (current.loc.final) {
-          thread.finalEvents.addAll(current.lastEvents)
-        }
+    override fun close() {
+      checker.solver.close()
+    }
 
-        val mergedGuard = current.guards.toOrInSet()
-        val assumeConsts = mutableMapOf<Any, MutableList<ConstDecl<*>>>()
+    /** Declares every clock the encoding has to cover, so it comes before [encoded]. */
+    private val races by lazy {
+      if (property.verifiedProperty == DATA_RACE) raceCandidates(eg, ppos, checker) else null
+    }
 
-        for (e in current.loc.outgoingEdges) {
-          edge = e
-          inEdge = false
-          last = current.lastEvents
-          // intersection of guards of incoming edges:
-          guard = mergedGuard
-          lastWrites = current.lastWrites.merge().toMutableMap()
-          val threadLookup =
-            current.threadLookups
-              .merge { s1, s2 ->
-                s1 + s2.filter { (guard2, _) -> s1.none { (guard1, _) -> guard1 == guard2 } }
-              }
-              .toMutableMap()
-          var firstLabel = true
-          atomicEntered = current.atomics.firstOrNull()
+    /** Below the scope of the queries: they differ in their targets only, and share the rest. */
+    private val encoded by lazy {
+      races
+      checker.prepare(eg.events, eg.pos, ppos, eg.rfs, wss).also {
+        if (it) addToSolver(eg, checker.solver)
+      }
+    }
 
-          edge.getFlatLabels().forEach { label ->
-            if (label.references.isNotEmpty()) exit("references")
-            when (label) {
-              is StmtLabel -> {
-                when (val stmt = label.stmt) {
-                  is AssignStmt<*> -> {
-                    val consts = stmt.expr.toEvents()
-                    last = event(stmt.varDecl, EventType.WRITE)
-                    last.first().assignment = Eq(last.first().const.ref, stmt.expr.with(consts))
-                  }
+    private fun <T> query(block: (OcChecker<E>) -> T): T {
+      // learned clauses outlive an assumption, but not a solver scope
+      if (encoded && checker.solver is AssumingSolver) return block(checker)
+      checker.solver.push()
+      try {
+        return block(checker)
+      } finally {
+        checker.solver.pop()
+      }
+    }
 
-                  is AssumeStmt -> {
-                    val consts =
-                      stmt.cond.vars.associateWith { it.threadVar(pid).getNewIndexed(false) } +
-                        stmt.cond.dereferences.associateWith { memoryDecl.getNewIndexed(false) }
-                    val condWithConsts = stmt.cond.with(consts)
-                    val asAssign =
-                      consts.size == 1 &&
-                        consts.keys.first().let {
-                          it is VarDecl<*> && it.threadVar(pid) !in lastWrites
-                        }
-                    if (edge.source.outgoingEdges.size > 1 || !asAssign) {
-                      guard = guard + condWithConsts
-                      if (firstLabel) {
-                        consts.forEach { (v, c) ->
-                          assumeConsts.getOrPut(v) { mutableListOf() }.add(c)
-                        }
-                      }
-                    }
-                    stmt.cond.toEvents(consts, false)
-                    if (edge.source.outgoingEdges.size == 1 && asAssign) {
-                      last.first().assignment = condWithConsts
-                    }
-                  }
+    fun checkProperty(): SafetyResult<EmptyProof, Cex> = query { checkProperty(it) }
 
-                  is HavocStmt<*> -> {
-                    last = event(stmt.varDecl, EventType.WRITE)
-                    last.first().assignment = True()
-                  }
+    /** The conditions under which the property is violated. */
+    private val targets by lazy { races?.map { it.condition } ?: eg.violations.map { it.guard } }
 
-                  is MemoryAssignStmt<*, *, *> -> {
-                    val exprConsts = stmt.expr.toEvents()
-                    val arrayConsts = stmt.deref.array.toEvents(exprConsts)
-                    val offsetConsts = stmt.deref.offset.toEvents(arrayConsts)
-                    last = memoryEvent(stmt.deref, arrayConsts + offsetConsts, EventType.WRITE)
-                    last.first().assignment = Eq(last.first().const.ref, stmt.expr.with(exprConsts))
-                  }
-
-                  else -> exit("unknown statement type: $stmt")
-                }
-              }
-
-              is StartLabel -> {
-                if (label.name in thread.startHistory) {
-                  exit("recursive thread start")
-                }
-                val procedure =
-                  xcfa.procedures.find { it.name == label.name }
-                    ?: exit("unknown procedure name: ${label.name}")
-                val newPid = Thread.uniqueId()
-
-                // assign parameter
-                val consts = label.params[1].toEvents()
-                val arg = procedure.params.first { it.second != ParamDirection.OUT }.first
-                last = event(arg, EventType.WRITE, newPid)
-                last.first().assignment = Eq(last.first().const.ref, label.params[1].with(consts))
-
-                last = event(label.pidVar, EventType.WRITE)
-                val pidVar = label.pidVar.threadVar(pid)
-                if (threads.any { it.pidVar == pidVar }) {
-                  multipleUsePidVars.add(pidVar)
-                }
-                val newHistory = thread.startHistory + thread.procedure.name
-                val newThread =
-                  Thread(newPid, procedure, guard, pidVar, last.first(), newHistory, lastWrites)
-                last.first().assignment = Eq(last.first().const.ref, Int(newPid))
-                threadLookup[pidVar] = setOf(Pair(guard, newThread))
-                ThreadProcessor(newThread).process()
-              }
-
-              is JoinLabel -> {
-                val incomingGuard = guard
-                val lastEvents = mutableListOf<E>()
-                val joinGuards = mutableListOf<Set<Expr<BoolType>>>()
-                val pidVar = label.pidVar.threadVar(pid)
-                if (pidVar in multipleUsePidVars) {
-                  exit("join on a pthread_t variable used in multiple pthread_create calls")
-                }
-                threadLookup[pidVar]?.forEach { (g, thread) ->
-                  guard = incomingGuard + g + thread.finalEvents.map { it.guard }.toOrInSet()
-                  val joinEvent = event(label.pidVar, EventType.READ).first()
-                  thread.finalEvents.forEach { final -> po(final, joinEvent) }
-                  lastEvents.add(joinEvent)
-                  joinGuards.add(guard)
-                  thread.joinEvents.add(joinEvent)
-                } ?: exit("thread started in a different thread")
-                guard = joinGuards.toOrInSet()
-                last = lastEvents
-              }
-
-              is FenceLabel -> {
-                if (
-                  label.labels.size > 1 || label.labels.firstOrNull()?.contains("ATOMIC") != true
-                ) {
-                  if (
-                    label.labels.size != 1 ||
-                      label.labels.first() != "pthread_exit" ||
-                      !edge.target.final
-                  ) {
-                    exit("untransformed fence label: $label")
-                  }
-                }
-                if (label.isAtomicBegin) atomicEntered = false
-                if (label.isAtomicEnd) atomicEntered = null
-              }
-
-              is NopLabel -> {}
-              else -> exit("unsupported label type: $label")
+    private val autoConflicts by lazy {
+      logger.info(
+        "Auto conflict time (ms): " +
+          measureTime {
+              // the lemmas are redundant hints, and the search is quadratic in the read-from
+              // candidates
+              val conflicts =
+                if (eg.rfs.values.sumOf { it.size } > MAX_AUTO_CONFLICT_RFS) listOf()
+                else conflictFinder.findConflicts(eg.events, ppos, eg.rfs, logger)
+              lemmas.addAll(conflicts.map { Not(it.expr) })
+              logger.info("Auto conflicts: ${conflicts.size}")
             }
-            firstLabel = false
-          }
+            .inWholeMilliseconds
+      )
+    }
 
-          val searchItem =
-            waitList.find { it.loc == edge.target }
-              ?: SearchItem(edge.target).apply { waitList.add(this) }
-          searchItem.guards.add(guard)
-          searchItem.lastEvents.addAll(last)
-          searchItem.lastWrites.add(lastWrites)
-          searchItem.threadLookups.add(threadLookup)
-          searchItem.atomics.add(atomicEntered)
-          searchItem.incoming++
-          if (searchItem.incoming == searchItem.loc.incomingEdges.size) {
-            waitList.remove(searchItem)
-            toVisit.add(searchItem)
-          }
-        }
+    /** Set by [reachedExits] when its first query was also for a violation, and found one. */
+    var violation: SafetyResult<EmptyProof, Cex>? = null
+      private set
 
-        if (current.loc.outgoingEdges.size > 1) {
-          for (e in current.loc.outgoingEdges) {
-            val first = e.getFlatLabels().first()
-            if (first !is StmtLabel || first.stmt !is AssumeStmt) {
-              exit("branching with non-assume labels")
-            }
-          }
-          assumeConsts.forEach { (_, set) ->
-            for ((i1, v1) in set.withIndex()) for ((i2, v2) in set.withIndex()) {
-              if (i1 == i2) break
-              branchingConditions.add(Eq(v1.ref, v2.ref))
-            }
-          }
-        }
+    /** Whether [reachedExits] refuted a violation together with the exits. */
+    var propertyProved = false
+      private set
+
+    private fun checkProperty(checker: OcChecker<E>): SafetyResult<EmptyProof, Cex> {
+      val races = races
+      if (targets.isEmpty()) return SafetyResult.safe(EmptyProof.getInstance())
+
+      autoConflicts
+      races?.let { logger.info("Race candidates: ${it.size}") }
+
+      logger.mainStep("Start checking...")
+      val status: SolverStatus?
+      val checkerTime = measureTime {
+        // a violation has to be an execution, not only a model of the relaxed ordering constraints
+        status =
+          solve(checker, Or(targets)).let { if (it?.isSat == true) checker.distinctModel() else it }
+      }
+      solvingTime += checkerTime
+      logger.info("Solver time (ms): ${checkerTime.inWholeMilliseconds}")
+      logger.info("Propagated clauses: ${checker.getPropagatedClauses().size}")
+      checker.solver.statistics.let {
+        logger.info("Solver statistics:")
+        it.forEach { (k, v) -> logger.info("$k: $v") }
       }
 
-      if (waitList.isNotEmpty()) exit("loops and dangling edges")
+      return when {
+        status?.isUnsat == true -> {
+          if (outputConflictClauses)
+            System.err.println(
+              "Conflict clause output time (ms): ${
+                measureTime {
+                  checker.getPropagatedClauses().forEach { System.err.println("CC: $it") }
+                }.inWholeMilliseconds
+              }"
+            )
+          lemmas.addAll(checker.getPropagatedClauses().map { Not(it.expr) })
+          SafetyResult.safe(EmptyProof.getInstance())
+        }
+
+        status?.isSat == true -> unsafeResult(checker)
+
+        else -> SafetyResult.unknown()
+      }
+    }
+
+    private fun unsafeResult(checker: OcChecker<E>): SafetyResult<EmptyProof, Cex> {
+      val races = races
+      return if (memoryModel == SC) {
+        val race = races?.let { racingPair(checker, it) }
+        val trace =
+          try {
+            val extractor = XcfaOcTraceExtractor(xcfa, checker, eg)
+            if (races == null) extractor.trace
+            else {
+              val (e1, e2) = race ?: error("No racing pair holds in the model.")
+              extractor.raceTrace(e1, e2)
+            }
+          } catch (e: Exception) {
+            logger.info("OC checker trace extraction failed: ${e.message}")
+            if (race != null) RaceOnlyCex() else EmptyCex.getInstance()
+          }
+        race?.let { (e1, e2) -> XcfaOcDataRaces.record(trace, e1, e2) }
+        SafetyResult.unsafe(trace, EmptyProof.getInstance())
+      } else {
+        SafetyResult.unsafe(EmptyCex.getInstance(), EmptyProof.getInstance())
+      }
+    }
+
+    /**
+     * The keys of the unroll exits some consistent execution reaches. Undecided exits count as
+     * reached, which only costs an unnecessary deepening. Once an exit is found that will be
+     * deepened, a query that takes longer than the round so far is stopped, and the exits it asked
+     * for count as not reached: the next round asks for them again.
+     */
+    fun reachedExits(deepenable: (String) -> Boolean, withViolation: Boolean = false): Set<String> {
+      val exitsByKey = eg.unrollExits.groupBy { it.key }
+      val remaining = exitsByKey.keys.toMutableSet()
+      val reached = mutableSetOf<String>()
+      var queries = 0
+      // only the first query is also for a violation: later ones leave the property undecided
+      var violations = if (withViolation) targets else listOf()
+      if (withViolation && violations.isEmpty()) propertyProved = true
+      while (remaining.isNotEmpty() || violations.isNotEmpty()) {
+        if (queries++ == maxExitQueries) {
+          reached.addAll(remaining)
+          break
+        }
+        val asked = violations
+        violations = listOf()
+        val target = Or(asked + remaining.flatMap { exitsByKey.getValue(it) }.map { it.guard })
+        val budget =
+          if (reached.any(deepenable)) maxOf(MIN_EXIT_QUERY_BUDGET, solvingTime) else null
+        val found = query { checker ->
+          if (asked.isNotEmpty()) autoConflicts
+          var status: SolverStatus? = null
+          val time = measureTime {
+            status = withinBudget(budget) { solve(checker, target) }
+            // a violation has to be an execution, not only a model of the relaxed constraints
+            if (status?.isSat == true && GuardValues(checker.solver.model).holdsAny(asked)) {
+              status = checker.distinctModel()
+            }
+          }
+          solvingTime += time
+          if (interrupted) {
+            logger.info("Exit query $queries: stopped after ${time.inWholeMilliseconds} ms")
+            return@query emptyList()
+          }
+          logger.info("Exit query $queries: $status in ${time.inWholeMilliseconds} ms")
+          when {
+            status?.isUnsat == true -> {
+              if (asked.isNotEmpty()) propertyProved = true
+              emptyList()
+            }
+            status?.isSat == true -> {
+              val model = GuardValues(checker.solver.model)
+              if (model.holdsAny(asked)) {
+                violation = unsafeResult(checker)
+                return@query emptyList()
+              }
+              remaining
+                .filter { key -> exitsByKey.getValue(key).any { model.holds(it.guard) } }
+                .ifEmpty { null }
+            }
+            else -> null // undecided
+          }
+        }
+        if (violation != null) return emptySet()
+        if (found == null) {
+          reached.addAll(remaining)
+          break
+        }
+        if (found.isEmpty()) break
+        reached.addAll(found)
+        remaining.removeAll(found.toSet())
+      }
+      return reached
+    }
+
+    private var queryCount = 0
+
+    /** The time the queries of this round took so far. */
+    private var solvingTime = Duration.ZERO
+
+    /** Whether a budget stopped a check, after which the solver of the round checks no more. */
+    private var interrupted = false
+
+    /** The result of [check], or null if it ran out of [budget] and was stopped. */
+    private fun <T> withinBudget(budget: Duration?, check: () -> T): T? {
+      val solver = checker.solver as? InterruptibleSolver
+      if (budget == null || solver == null) return check()
+      val lock = Any()
+      var running = true
+      val timer =
+        budgetTimer.schedule(
+          {
+            synchronized(lock) {
+              if (running) {
+                interrupted = true
+                solver.interrupt()
+              }
+            }
+          },
+          budget.inWholeMilliseconds,
+          TimeUnit.MILLISECONDS,
+        )
+      try {
+        val result = runCatching(check)
+        synchronized(lock) { running = false }
+        return if (interrupted) null else result.getOrThrow()
+      } finally {
+        timer.cancel(false)
+      }
+    }
+
+    private fun solve(checker: OcChecker<E>, target: Expr<BoolType>): SolverStatus? {
+      logger.info("Adding constraints...")
+      if (!encoded) addToSolver(eg, checker.solver)
+      lemmas.forEach { checker.solver.add(it) }
+      if (encoded && checker.solver is AssumingSolver) {
+        lemmas.clear()
+        val query = Decls.Const("__theta_oc_query_${queryCount++}", Bool())
+        checker.solver.add(Imply(query.ref, target))
+        checker.assumption = query.ref
+      } else {
+        checker.solver.add(target)
+      }
+      return checker.check(eg.events, eg.pos, ppos, eg.rfs, wss)
     }
   }
 
-  private fun addCrossThreadRelations() {
-    for ((v, map) in events) {
-      if (map.values.all { it.all { e -> e.assignment == null } })
-        exit("variable $v is not initialized")
-      for ((pid1, list1) in map) for ((pid2, list2) in map) if (pid1 != pid2)
-        for (e1 in list1.filter { it.type == EventType.WRITE }) for (e2 in list2) {
-          if (e2.type == EventType.READ) rfs.add(RelationType.RF, e1, e2)
-          if (e2.type == EventType.WRITE) wss.add(RelationType.WS, e1, e2)
-        }
+  /** The conflicting accesses of a race candidate whose clocks are adjacent in the model. */
+  private fun racingPair(checker: OcChecker<E>, races: List<RaceCandidate>): Pair<E, E>? =
+    runCatching {
+        val model = GuardValues(checker.solver.model)
+        val race = races.first { model.holds(it.condition) }
+        race.pairs.first { (e1, e2) -> model.holds(race.pairCondition(e1, e2)) }
+      }
+      .getOrNull()
+
+  /** Guards share their subterms, so evaluating them as trees takes exponential time. */
+  private class GuardValues(private val model: Valuation) {
+    private val values = IdentityHashMap<Expr<BoolType>, Boolean>()
+
+    fun holdsAny(guards: List<Expr<BoolType>>): Boolean = guards.any { holds(it) }
+
+    fun holds(guard: Expr<BoolType>): Boolean =
+      try {
+        value(guard)
+      } catch (_: Exception) {
+        false
+      }
+
+    private fun value(expr: Expr<BoolType>): Boolean =
+      values[expr]
+        ?: when (expr) {
+          is AndExpr -> expr.ops.all { value(it) }
+          is OrExpr -> expr.ops.any { value(it) }
+          is NotExpr -> !value(expr.op)
+          else -> (expr.eval(model) as BoolLitExpr).value
+        }.also { values[expr] = it }
+  }
+
+  /**
+   * Asserts constraints in chunks: a solver call per constraint dominates on large event graphs.
+   */
+  private class Assertions(private val solver: Solver) {
+    private val pending = mutableListOf<Expr<BoolType>>()
+
+    fun add(expr: Expr<BoolType>) {
+      pending.add(expr)
+      if (pending.size >= ASSERTION_CHUNK_SIZE) flush()
+    }
+
+    fun flush() {
+      if (pending.isEmpty()) return
+      solver.add(if (pending.size == 1) pending.first() else And(pending.toList()))
+      pending.clear()
     }
   }
 
-  private fun addToSolver(solver: Solver): Boolean {
-    if (violations.isEmpty()) return false
-
+  private fun addToSolver(eg: XcfaToEventGraph.EventGraph, target: Solver) {
+    val solver = Assertions(target)
     // Value assignment
-    events.values
+    eg.events.values
       .flatMap { it.values.flatten() }
       .filter { it.assignment != null }
       .forEach { event ->
-        if (event.guard.isEmpty()) solver.add(event.assignment)
+        if (event.guard.isEmpty()) solver.add(event.assignment!!)
         else solver.add(Imply(event.guardExpr, event.assignment))
       }
 
     // Branching conditions
-    branchingConditions.forEach { solver.add(it) }
+    eg.branchingConditions.forEach { solver.add(it) }
 
-    // Property violation
-    solver.add(Or(violations.map { it.guard }))
+    // Local data flow
+    eg.localFlows.forEach { solver.add(it) }
 
     // RF
-    rfs.forEach { (v, list) ->
+    eg.rfs.forEach { (v, list) ->
       list
         .groupBy { it.to }
         .forEach { (event, rels) ->
           rels.forEach { rel ->
-            var conseq =
-              And(rel.from.guardExpr, rel.to.guardExpr, Eq(rel.from.const.ref, rel.to.const.ref))
-            if (v == memoryDecl) {
-              conseq =
-                And(conseq, Eq(rel.from.array, rel.to.array), Eq(rel.from.offset, rel.to.offset))
+            var conseq = And(rel.from.guardExpr, rel.to.guardExpr)
+            if (rel.from.const !in eg.memoryGarbages) {
+              conseq = And(conseq, Eq(rel.from.const.ref, rel.to.const.ref))
+              if (v in eg.memoryDecls) {
+                conseq =
+                  And(conseq, Eq(rel.from.array, rel.to.array), Eq(rel.from.offset, rel.to.offset))
+              }
+            } else {
+              parseContext.getGhostMemoryInitialValue(rel.to.array)?.let {
+                conseq = And(conseq, Eq(rel.to.const.ref, it))
+              }
             }
             solver.add(Imply(rel.declRef, conseq)) // RF-Val
           }
-          solver.add(Imply(event.guardExpr, Or(rels.map { it.declRef }))) // RF-Some
+          // A local may be unassigned on the path taken (e.g. the skipped call of `f() || g()`), so
+          // a read must take its value from a write only if one of its candidates executed.
+          // A candidate whose guard is a subset of the read's always executes with it.
+          val mustRead =
+            if (rels.any { event.guard.containsAll(it.from.guard) }) event.guardExpr
+            else And(event.guardExpr, Or(rels.map { it.from.guardExpr }))
+          solver.add(Imply(mustRead, Or(rels.map { it.declRef }))) // RF-Some
         }
     }
-
-    return true
-  }
-
-  // Utility functions
-
-  private fun po(from: E?, to: E) {
-    from ?: return
-    pos.add(Relation(RelationType.PO, from, to))
-  }
-
-  private fun <K, V> List<Map<K, Set<V>>>.merge(
-    merge: (Set<V>, Set<V>) -> Set<V> = { a, b -> a + b }
-  ) =
-    reduce(mapOf()) { acc, map ->
-      (acc.keys + map.keys).associateWith { k ->
-        val set1 = acc[k] ?: setOf()
-        val set2 = map[k] ?: setOf()
-        merge(set1, set2)
-      }
-    }
-
-  private inline fun <T> Collection<T>.reduce(default: T, operation: (T, T) -> T): T =
-    if (isEmpty()) default else reduce(operation)
-
-  private fun MutableMap<VarDecl<*>, MutableSet<R>>.add(type: RelationType, from: E, to: E) =
-    getOrPut(from.const.varDecl) { mutableSetOf() }.add(Relation(type, from, to))
-
-  private fun <T : Type> Expr<T>.with(consts: Map<Any, ConstDecl<*>>): Expr<T> =
-    when (this) {
-      is Dereference<*, *, T> -> consts[this]?.ref?.let { cast(it, type) } ?: this
-      is RefExpr<T> -> consts[decl]?.ref?.let { cast(it, type) } ?: this
-      else -> map { it.with(consts) }
-    }
-
-  private fun <T : Type> VarDecl<T>.threadVar(pid: Int): VarDecl<T> =
-    if (
-      this !== memoryDecl && xcfa.globalVars.none { it.wrappedVar == this && !it.threadLocal }
-    ) { // if not global var
-      cast(
-        localVars
-          .getOrPut(this) { mutableMapOf() }
-          .getOrPut(pid) { Decls.Var("t$pid::$name", type) },
-        type,
-      )
-    } else this
-
-  private fun <T : Type> VarDecl<T>.getNewIndexed(increment: Boolean = true): IndexedConstDecl<T> {
-    val constDecl = getConstDecl(indexing.get(this))
-    if (increment) indexing = indexing.inc(this)
-    return constDecl
-  }
-
-  private fun exit(msg: String): Nothing {
-    error("Feature not supported by OC checker: $msg.")
+    solver.flush()
   }
 }

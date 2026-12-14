@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,12 +20,9 @@ import static hu.bme.mit.theta.core.type.arraytype.ArrayExprs.Array;
 import static hu.bme.mit.theta.core.type.arraytype.ArrayExprs.Read;
 import static hu.bme.mit.theta.core.type.arraytype.ArrayExprs.Write;
 import static hu.bme.mit.theta.core.type.bvtype.BvExprs.Bv;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 import hu.bme.mit.theta.common.OsHelper;
-import hu.bme.mit.theta.common.logging.NullLogger;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.model.ImmutableValuation;
 import hu.bme.mit.theta.core.model.Valuation;
@@ -47,52 +44,30 @@ import hu.bme.mit.theta.solver.SolverStatus;
 import hu.bme.mit.theta.solver.UCSolver;
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibSymbolTable;
 import hu.bme.mit.theta.solver.smtlib.impl.generic.GenericSmtLibTermTransformer;
-import hu.bme.mit.theta.solver.smtlib.solver.installer.SmtLibSolverInstallerException;
 import hu.bme.mit.theta.solver.smtlib.solver.model.SmtLibModel;
-import java.io.IOException;
-import java.nio.file.Path;
+import hu.bme.mit.theta.solver.smtlib.testing.SolverInstallations;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.AfterClass;
-import org.junit.Assume;
-import org.junit.Before;
-import org.junit.BeforeClass;
-import org.junit.Test;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 public final class SmtLibSolverTest {
-    private static boolean solverInstalled = false;
-    private static SmtLibSolverManager solverManager;
     private static SolverFactory solverFactory;
 
     private static final String SOLVER = "cvc5";
     private static final String VERSION = "1.0.2";
 
-    @BeforeClass
-    public static void init() throws SmtLibSolverInstallerException, IOException {
-        if (OsHelper.getOs().equals(OsHelper.OperatingSystem.LINUX)) {
-            Path home = SmtLibSolverManager.HOME;
-
-            solverManager = SmtLibSolverManager.create(home, NullLogger.getInstance());
-            try {
-                solverManager.install(SOLVER, VERSION, VERSION, null, false);
-                solverInstalled = true;
-            } catch (SmtLibSolverInstallerException e) {
-                e.printStackTrace();
-            }
-
-            solverFactory = solverManager.getSolverFactory(SOLVER, VERSION);
-        }
+    @BeforeAll
+    public static void init() {
+        solverFactory = SolverInstallations.installOrSkip(SOLVER, VERSION);
     }
 
-    @AfterClass
-    public static void destroy() throws SmtLibSolverInstallerException {
-        if (solverInstalled) solverManager.uninstall(SOLVER, VERSION);
-    }
-
-    @Before
+    @BeforeEach
     public void before() {
-        Assume.assumeTrue(OsHelper.getOs().equals(OsHelper.OperatingSystem.LINUX));
+        Assumptions.assumeTrue(OsHelper.getOs().equals(OsHelper.OperatingSystem.LINUX));
     }
 
     @Test
@@ -153,6 +128,25 @@ public final class SmtLibSolverTest {
         assertTrue(status.isSat());
 
         solver.pop();
+    }
+
+    @Test
+    public void testPopMultipleLevels() {
+        final Solver solver = solverFactory.createSolver();
+
+        final ConstDecl<IntType> x = Const("x", IntExprs.Int());
+
+        solver.push();
+        solver.add(IntExprs.Eq(x.getRef(), IntExprs.Int(0)));
+        solver.push();
+        solver.add(IntExprs.Gt(x.getRef(), IntExprs.Int(5)));
+        assertTrue(solver.check().isUnsat());
+        solver.pop(2);
+
+        // Both levels are gone from the solver too: x is declared anew, and x = 1 is satisfiable.
+        solver.add(IntExprs.Eq(x.getRef(), IntExprs.Int(1)));
+        assertTrue(solver.check().isSat());
+        assertEquals(IntExprs.Int(1), solver.getModel().eval(x).orElseThrow());
     }
 
     @Test

@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -27,6 +27,7 @@ import static hu.bme.mit.theta.core.type.fptype.FpExprs.Geq;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.Gt;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.IsInfinite;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.IsNan;
+import static hu.bme.mit.theta.core.type.fptype.FpExprs.IsZero;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.Leq;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.Lt;
 import static hu.bme.mit.theta.core.type.fptype.FpExprs.Max;
@@ -57,6 +58,7 @@ import hu.bme.mit.theta.core.type.fptype.FpGeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpGtExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsInfiniteExpr;
 import hu.bme.mit.theta.core.type.fptype.FpIsNanExpr;
+import hu.bme.mit.theta.core.type.fptype.FpIsZeroExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLeqExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLitExpr;
 import hu.bme.mit.theta.core.type.fptype.FpLtExpr;
@@ -128,8 +130,13 @@ public class FpTestUtils {
                     {FpIsNanExpr.class, Bool(false), IsNan(Fp16NInf())},
                     {FpIsNanExpr.class, Bool(false), IsNan(Fp16("0.0"))},
                     {FpIsInfiniteExpr.class, Bool(false), IsInfinite(Fp16("0.0"))},
-                    {FpIsInfiniteExpr.class, Bool(true), IsInfinite(FpTestUtils.Fp16PInf())},
-                    {FpIsInfiniteExpr.class, Bool(true), IsInfinite(FpTestUtils.Fp16NInf())},
+                    {FpIsInfiniteExpr.class, Bool(true), IsInfinite(Fp16PInf())},
+                    {FpIsInfiniteExpr.class, Bool(true), IsInfinite(Fp16NInf())},
+                    {FpIsZeroExpr.class, Bool(true), IsZero(Fp16("0.0"))},
+                    {FpIsZeroExpr.class, Bool(true), IsZero(Fp16("-0.0"))},
+                    {FpIsZeroExpr.class, Bool(false), IsZero(Fp16("7.15"))},
+                    {FpIsZeroExpr.class, Bool(false), IsZero(Fp16NInf())},
+                    {FpIsZeroExpr.class, Bool(false), IsZero(Fp16NaN())},
                     {FpLeqExpr.class, Bool(true), Leq(Fp16("7.14"), Fp16("7.15"))},
                     {FpLeqExpr.class, Bool(true), Leq(Fp16("7.14"), Fp16("7.14"))},
                     {FpLeqExpr.class, Bool(false), Leq(Fp16("-7.14"), Fp16("-7.15"))},
@@ -144,37 +151,9 @@ public class FpTestUtils {
                     {FpRemExpr.class, Fp16("-0.1"), Rem(Fp16("-4.3"), Fp16("2.1"))},
                     {FpRemExpr.class, Fp16("0.1"), Rem(Fp16("4.3"), Fp16("-2.1"))},
                     {FpRemExpr.class, Fp16("-0.1"), Rem(Fp16("-4.3"), Fp16("-2.1"))},
-                    {FpRoundToIntegralExpr.class, Fp16("2.0"), RoundToIntegral(RNE, Fp16("2.49"))},
-                    {
-                        FpRoundToIntegralExpr.class,
-                        Fp16("-10.0"),
-                        RoundToIntegral(RNE, Fp16("-10.49"))
-                    },
                     {FpSqrtExpr.class, Fp16("2.1"), Sqrt(RNE, Fp16("4.41"))},
                     {FpSqrtExpr.class, Fp16("3.0"), Sqrt(RNE, Fp16("9.0"))},
                     {FpSqrtExpr.class, Fp16("0.1"), Sqrt(RNE, Fp16("0.01"))},
-                    {
-                        FpToBvExpr.class,
-                        BvUtils.bigIntegerToUnsignedBvLitExpr(BigInteger.TEN, 16),
-                        ToBv(RTZ, Fp16("10.9"), 16, false)
-                    },
-                    // {FpToBvExpr.class, BvUtils.bigIntegerToUnsignedBvLitExpr(BigInteger.TEN, 3),
-                    //         ToBv(RTZ, Fp16("10.9"), 3, false)},
-                    {
-                        FpToBvExpr.class,
-                        BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN, 16),
-                        ToBv(RTZ, Fp16("10.9"), 16, true)
-                    },
-                    // {FpToBvExpr.class, BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN, 4),
-                    //         ToBv(RTZ, Fp16("10.9"), 4, true)},
-                    {
-                        FpToBvExpr.class,
-                        BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN.negate(), 16),
-                        ToBv(RTZ, Fp16("-10.9"), 16, true)
-                    },
-                    // {FpToBvExpr.class,
-                    // BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN.negate(), 4),
-                    //         ToBv(RTZ, Fp16("-10.9"), 4, true)},
                     {FpToFpExpr.class, Fp32("12.0"), ToFp(RNE, Fp16("12.0"), 8, 24)},
                     {FpToFpExpr.class, Fp64("12.0"), ToFp(RNE, Fp16("12.0"), 11, 53)},
                     {FpToFpExpr.class, Fp16("12.0"), ToFp(RNE, Fp32("12.0"), 5, 11)},
@@ -259,6 +238,26 @@ public class FpTestUtils {
                                 FpType(5, 11),
                                 true)
                     },
+                    {
+                        FpFromBvExpr.class,
+                        Fp32("65535"),
+                        FromBv(
+                                RNE,
+                                BvUtils.bigIntegerToNeutralBvLitExpr(
+                                        BigInteger.valueOf(0xFFFF), 16),
+                                FpType(8, 24),
+                                false)
+                    },
+                    {
+                        FpFromBvExpr.class,
+                        Fp32("-1"),
+                        FromBv(
+                                RNE,
+                                BvUtils.bigIntegerToNeutralBvLitExpr(
+                                        BigInteger.valueOf(0xFFFF), 16),
+                                FpType(8, 24),
+                                true)
+                    },
                 });
     }
 
@@ -269,6 +268,27 @@ public class FpTestUtils {
         return Arrays.asList(
                 new Object[][] {
                     {FpRoundToIntegralExpr.class, Fp16("2.0"), RoundToIntegral(RNE, Fp16("1.5"))},
+                    {
+                        FpToBvExpr.class,
+                        BvUtils.bigIntegerToUnsignedBvLitExpr(BigInteger.TEN, 16),
+                        ToBv(RTZ, Fp16("10.9"), 16, false)
+                    },
+                    {
+                        FpToBvExpr.class,
+                        BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN, 16),
+                        ToBv(RTZ, Fp16("10.9"), 16, true)
+                    },
+                    {
+                        FpToBvExpr.class,
+                        BvUtils.bigIntegerToSignedBvLitExpr(BigInteger.TEN.negate(), 16),
+                        ToBv(RTZ, Fp16("-10.9"), 16, true)
+                    },
+                    {FpRoundToIntegralExpr.class, Fp16("2.0"), RoundToIntegral(RNE, Fp16("2.49"))},
+                    {
+                        FpRoundToIntegralExpr.class,
+                        Fp16("-10.0"),
+                        RoundToIntegral(RNE, Fp16("-10.49"))
+                    },
                 });
     }
 

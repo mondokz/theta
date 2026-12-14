@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,25 +15,28 @@
  */
 package hu.bme.mit.theta.xcfa.cli.checkers
 
-import com.google.common.base.Stopwatch
 import hu.bme.mit.theta.analysis.Trace
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult
 import hu.bme.mit.theta.analysis.algorithm.arg.ARG
 import hu.bme.mit.theta.analysis.ptr.PtrState
 import hu.bme.mit.theta.common.logging.Logger
+import hu.bme.mit.theta.common.stopwatch.Stopwatch
 import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.graphsolver.patterns.constraints.MCM
 import hu.bme.mit.theta.xcfa.analysis.XcfaAction
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
 import hu.bme.mit.theta.xcfa.analysis.XcfaState
+import hu.bme.mit.theta.xcfa.cli.params.CHCFrontendConfig
+import hu.bme.mit.theta.xcfa.cli.params.ErrorCodeException
+import hu.bme.mit.theta.xcfa.cli.params.ExitCodes
+import hu.bme.mit.theta.xcfa.cli.params.InputType
 import hu.bme.mit.theta.xcfa.cli.params.PortfolioConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.portfolio.*
 import hu.bme.mit.theta.xcfa.model.XCFA
 import java.io.File
 import java.io.FileReader
-import java.util.concurrent.TimeUnit
 import javax.script.Bindings
 import javax.script.ScriptEngine
 import javax.script.ScriptEngineManager
@@ -53,28 +56,40 @@ fun getPortfolioChecker(
 > = SafetyChecker { _ ->
   val sw = Stopwatch.createStarted()
   val portfolioName = (config.backendConfig.specConfig as PortfolioConfig).portfolio
+  val chcModels =
+    if (config.frontendConfig.inputType == InputType.CHC)
+      (config.frontendConfig.specConfig as CHCFrontendConfig).model
+    else false
 
   val portfolioStm =
     when (portfolioName) {
-      "STABLE",
-      "CEGAR",
       "COMPLEX",
-      "COMPLEX25" -> complexPortfolio25(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "STABLE",
+      "COMPLEX27" ->
+        if (config.frontendConfig.inputType == InputType.SVLIB)
+          complex27svlib(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+        else complex27(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
-      "COMPLEX24" -> complexPortfolio24(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "COMPLEX27SVLIB" -> complex27svlib(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
-      "COMPLEX23" -> complexPortfolio23(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "EMERGENT" -> emergent27(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
-      "EMERGENT",
-      "BOUNDED",
-      "BOUNDED25" -> boundedPortfolio25(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "CHC-COMP-25" ->
+        if (!chcModels) chcCompPortfolio25(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+        else chcCompPortfolioModel25(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
-      "BOUNDED24" -> boundedPortfolio24(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "CHC-COMP",
+      "CHC-COMP-26" -> chcCompPortfolio26(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
       "TESTING",
       "CHC",
-      "HORN",
-      "HORN25" -> hornPortfolio25(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+      "HORN" -> hornPortfolio(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+
+      "TERMINATION" -> termination(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+
+      "MULTITHREAD" -> multithreadPortfolio(xcfa, mcm, parseContext, config, logger, uniqueLogger)
+
+      "SYMBOLIC" -> symbolicPortfolio(xcfa, mcm, parseContext, config, logger, uniqueLogger)
 
       else -> {
         if (File(portfolioName).exists()) {
@@ -93,12 +108,23 @@ fun getPortfolioChecker(
       }
     }
 
-  val result = portfolioStm.execute() as Pair<XcfaConfig<*, *>, SafetyResult<*, *>>
+  val result =
+    try {
+      portfolioStm.execute(logger) as Pair<Pair<String, XcfaConfig<*, *>>, SafetyResult<*, *>>
+    } catch (e: ErrorCodeException) {
+      if (e.code != ExitCodes.UNRELIABLE_UNSAFE.code) throw e
+      val unknown =
+        SafetyResult.unknown<
+          ARG<XcfaState<PtrState<*>>, XcfaAction>,
+          Trace<XcfaState<PtrState<*>>, XcfaAction>,
+        >()
+      logger.result("No config gave a reliable verdict")
+      logger.result("%s", unknown.toString())
+      return@SafetyChecker unknown
+    }
 
-  logger.write(
-    Logger.Level.RESULT,
-    "Config ${result.first} succeeded in ${sw.elapsed(TimeUnit.MILLISECONDS)} ms\n",
-  )
+  logger.result("Config ${result.first.first} succeeded in ${sw.elapsedMillis()} ms")
+  logger.benchmark("success-result: ${result.first.first}\n")
   result.second
     as
     SafetyResult<

@@ -23,7 +23,7 @@ import static hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder.Refinement.S
 
 import hu.bme.mit.theta.analysis.expl.ExplPrec;
 import hu.bme.mit.theta.cfa.CFA;
-import hu.bme.mit.theta.cfa.analysis.CfaToMonolithicExprKt;
+import hu.bme.mit.theta.cfa.analysis.CfaToMonolithicAdapter;
 import hu.bme.mit.theta.cfa.dsl.CfaDslManager;
 import hu.bme.mit.theta.common.Utils;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
@@ -103,7 +103,7 @@ public class RLiveTest {
         if(filePath.endsWith("cfa")) {
             CFA cfa = CfaDslManager.createCfa(new FileInputStream(filePath));
             Expr<BoolType> prop = True();
-            var stsAsMono = CfaToMonolithicExprKt.toMonolithicExpr(cfa);
+            var stsAsMono = new CfaToMonolithicAdapter(cfa).getMonolithicExpr();
             var pos = stsAsMono.getVars().stream().findFirst().get();
             for (var x : acceptingStateIds) {
                 prop = And(prop, Neq(pos.getRef(),Int(x)));
@@ -128,7 +128,7 @@ public class RLiveTest {
         if(filePath.endsWith("cfa")) {
             CFA cfa = CfaDslManager.createCfa(new FileInputStream(filePath));
             Expr<BoolType> prop = True();
-            var stsAsMono = CfaToMonolithicExprKt.toMonolithicExpr(cfa);
+            var stsAsMono = new CfaToMonolithicAdapter(cfa).getMonolithicExpr();
             var pos = stsAsMono.getVars().stream().findFirst().get();
             for (var x : acceptingStateIds) {
                 prop = And(prop, Neq(pos.getRef(),Int(x)));

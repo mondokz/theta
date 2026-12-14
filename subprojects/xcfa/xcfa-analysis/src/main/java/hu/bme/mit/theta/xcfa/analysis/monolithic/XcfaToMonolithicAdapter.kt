@@ -1,0 +1,96 @@
+/*
+ *  Copyright 2026 Budapest University of Technology and Economics
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ */
+package hu.bme.mit.theta.xcfa.analysis.monolithic
+
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.formalisms.ModelToMonolithicAdapter
+import hu.bme.mit.theta.analysis.algorithm.mdd.varordering.Event
+import hu.bme.mit.theta.analysis.expl.ExplState
+import hu.bme.mit.theta.analysis.ptr.PtrState
+import hu.bme.mit.theta.core.decl.VarDecl
+import hu.bme.mit.theta.core.stmt.Stmt
+import hu.bme.mit.theta.core.type.Expr
+import hu.bme.mit.theta.core.type.LitExpr
+import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.And
+import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.bvtype.BvType
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
+import hu.bme.mit.theta.core.type.inttype.IntType
+import hu.bme.mit.theta.core.utils.BvUtils
+import hu.bme.mit.theta.core.utils.StmtUtils
+import hu.bme.mit.theta.core.utils.reprEq
+import hu.bme.mit.theta.frontend.ParseContext
+import hu.bme.mit.theta.frontend.transformation.model.types.complex.integer.cint.CInt
+import hu.bme.mit.theta.xcfa.ErrorDetection.ERROR_LOCATION
+import hu.bme.mit.theta.xcfa.ErrorDetection.NO_ASSERTION_VIOLATION
+import hu.bme.mit.theta.xcfa.ErrorDetection.TERMINATION
+import hu.bme.mit.theta.xcfa.XcfaProperty
+import hu.bme.mit.theta.xcfa.analysis.XcfaAction
+import hu.bme.mit.theta.xcfa.analysis.XcfaState
+import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
+import hu.bme.mit.theta.xcfa.model.XCFA
+import hu.bme.mit.theta.xcfa.model.optimizeFurther
+import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
+import hu.bme.mit.theta.xcfa.utils.defaultValue
+import java.math.BigInteger
+
+abstract class XcfaToMonolithicAdapter(
+  model: XCFA,
+  protected val property: XcfaProperty,
+  furtherPasses: ProcedurePassManager,
+  protected val parseContext: ParseContext,
+  protected val initValues: Boolean,
+) : ModelToMonolithicAdapter<XCFA, XcfaState<PtrState<ExplState>>, XcfaAction, LocationInvariants> {
+
+  override val model: XCFA = model.optimizeFurther(furtherPasses)
+
+  protected val intType: Type = ctrlType(parseContext)
+
+  init {
+    check(
+      property.verifiedProperty in listOf(ERROR_LOCATION, TERMINATION, NO_ASSERTION_VIOLATION)
+    ) {
+      "Unsupported property for monolithic conversion: ${property.verifiedProperty}"
+    }
+  }
+
+  protected fun smtInt(value: Int): LitExpr<*> = ctrlLit(intType, value)
+
+  protected fun Stmt.getDefaultValues(excludedVars: Collection<VarDecl<*>>): Expr<BoolType> =
+    StmtUtils.getVars(this)
+      .filter { it !in excludedVars }
+      .map { reprEq(it.ref, it.type.defaultValue) }
+      .let { And(it) }
+
+  protected fun events(stmts: List<Stmt>): List<Event<VarDecl<*>>> =
+    stmts
+      .map {
+        object : Event<VarDecl<*>> {
+          override fun getAffectedVars(): List<VarDecl<*>> = StmtUtils.getWrittenVars(it).toList()
+        }
+      }
+      .toList()
+}
+
+/** The type of the control variables (locations, edges): integer or bitvector, as the program. */
+internal fun ctrlType(parseContext: ParseContext): Type = CInt.getUnsignedInt(parseContext).smtType
+
+internal fun ctrlLit(type: Type, value: Int): LitExpr<*> =
+  when (type) {
+    is IntType -> Int(value)
+    is BvType -> BvUtils.bigIntegerToNeutralBvLitExpr(BigInteger.valueOf(value.toLong()), type.size)
+    else -> error("Unknown integer type: $type")
+  }

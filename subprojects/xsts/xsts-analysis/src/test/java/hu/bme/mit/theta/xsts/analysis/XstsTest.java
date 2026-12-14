@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  */
 package hu.bme.mit.theta.xsts.analysis;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
@@ -25,6 +25,7 @@ import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.SolverManager;
 import hu.bme.mit.theta.solver.javasmt.JavaSMTSolverManager;
 import hu.bme.mit.theta.solver.smtlib.SmtLibSolverManager;
+import hu.bme.mit.theta.solver.smtlib.testing.SolverInstallations;
 import hu.bme.mit.theta.xsts.XSTS;
 import hu.bme.mit.theta.xsts.analysis.config.XstsConfig;
 import hu.bme.mit.theta.xsts.analysis.config.XstsConfigBuilder;
@@ -35,31 +36,20 @@ import java.io.SequenceInputStream;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
-import org.junit.Assume;
-import org.junit.BeforeClass;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-@RunWith(value = Parameterized.class)
 public class XstsTest {
 
     private static final String SOLVER_STRING = "Z3";
     private static final Path SMTLIB_HOME = SmtLibSolverManager.HOME;
-
-    @Parameterized.Parameter(value = 0)
     public String filePath;
-
-    @Parameterized.Parameter(value = 1)
     public String propPath;
-
-    @Parameterized.Parameter(value = 2)
     public boolean safe;
-
-    @Parameterized.Parameter(value = 3)
     public XstsConfigBuilder.Domain domain;
 
-    @Parameterized.Parameters(name = "{index}: {0}, {1}, {2}, {3}")
     public static Collection<Object[]> data() {
         return Arrays.asList(
                 new Object[][] {
@@ -152,7 +142,7 @@ public class XstsTest {
                         "src/test/resources/property/cross.prop",
                         false,
                         XstsConfigBuilder.Domain.PRED_CART
-                    },
+                    }, // TODO: this might be faulty
 
                     //                { "src/test/resources/model/cross_with.xsts",
                     // "src/test/resources/property/cross.prop", false,
@@ -570,30 +560,20 @@ public class XstsTest {
                 });
     }
 
-    @BeforeClass
+    @BeforeAll
     public static void installSolver() {
         if (SOLVER_STRING.contains("Z3") || SOLVER_STRING.contains("JavaSMT")) {
-            return;
+            return; // bundled, nothing to install
         }
-        try (final var solverManager =
-                SmtLibSolverManager.create(SMTLIB_HOME, new ConsoleLogger(Level.DETAIL))) {
-            String solverVersion = SmtLibSolverManager.getSolverVersion(SOLVER_STRING);
-            String solverName = SmtLibSolverManager.getSolverName(SOLVER_STRING);
-            if (solverManager.managesSolver(SOLVER_STRING)
-                    && !solverManager
-                            .getInstalledVersions(solverName)
-                            .contains(
-                                    solverManager.getVersionString(
-                                            solverName, solverVersion, false))) {
-                solverManager.install(solverName, solverVersion, solverVersion, null, false);
-            }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        SolverInstallations.installOrSkip(SOLVER_STRING);
     }
 
-    @Test
-    public void test() throws Exception {
+    @MethodSource("data")
+    @ParameterizedTest(name = "{index}: {0}, {1}, {2}, {3}")
+    public void test(
+            String filePath, String propPath, boolean safe, XstsConfigBuilder.Domain domain)
+            throws Exception {
+        initXstsTest(filePath, propPath, safe, domain);
         final Logger logger = new ConsoleLogger(Level.SUBSTEP);
         SolverManager.registerSolverManager(
                 hu.bme.mit.theta.solver.z3legacy.Z3SolverManager.create());
@@ -605,7 +585,7 @@ public class XstsTest {
         try {
             solverFactory = SolverManager.resolveSolverFactory(SOLVER_STRING);
         } catch (Exception e) {
-            Assume.assumeNoException(e);
+            Assumptions.assumeFalse(true, e::toString);
             return;
         }
 
@@ -640,5 +620,13 @@ public class XstsTest {
         } finally {
             SolverManager.closeAll();
         }
+    }
+
+    public void initXstsTest(
+            String filePath, String propPath, boolean safe, XstsConfigBuilder.Domain domain) {
+        this.filePath = filePath;
+        this.propPath = propPath;
+        this.safe = safe;
+        this.domain = domain;
     }
 }

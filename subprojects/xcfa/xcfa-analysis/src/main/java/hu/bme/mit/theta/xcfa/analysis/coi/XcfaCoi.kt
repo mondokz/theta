@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,7 +24,6 @@ import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.stmt.AssignStmt
 import hu.bme.mit.theta.core.stmt.HavocStmt
 import hu.bme.mit.theta.core.type.LitExpr
-import hu.bme.mit.theta.xcfa.*
 import hu.bme.mit.theta.xcfa.analysis.XcfaAction
 import hu.bme.mit.theta.xcfa.analysis.XcfaPrec
 import hu.bme.mit.theta.xcfa.analysis.XcfaState
@@ -32,10 +31,15 @@ import hu.bme.mit.theta.xcfa.analysis.getXcfaLts
 import hu.bme.mit.theta.xcfa.analysis.por.extension
 import hu.bme.mit.theta.xcfa.analysis.por.nullableExtension
 import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.utils.VarAccessMap
+import hu.bme.mit.theta.xcfa.utils.collectAssumesVars
+import hu.bme.mit.theta.xcfa.utils.collectVarsWithAccessType
+import hu.bme.mit.theta.xcfa.utils.isRead
+import hu.bme.mit.theta.xcfa.utils.isWritten
+import hu.bme.mit.theta.xcfa.utils.pointsTo
 import java.util.*
 import kotlin.math.min
-
-lateinit var ConeOfInfluence: XcfaCoi
+import kotlin.random.Random
 
 internal typealias S = XcfaState<out PtrState<out ExprState>>
 
@@ -43,9 +47,9 @@ internal typealias A = XcfaAction
 
 internal var XcfaAction.transFuncVersion: XcfaAction? by nullableExtension()
 
-abstract class XcfaCoi(protected val xcfa: XCFA) {
+abstract class XcfaCoi(protected val xcfa: XCFA, random: Random) {
 
-  var coreLts: LTS<S, A> = getXcfaLts()
+  var coreLts: LTS<S, A> = getXcfaLts(random)
   lateinit var coreTransFunc: TransFunc<S, A, XcfaPrec<out Prec>>
 
   protected var lastPrec: Prec? = null
@@ -117,7 +121,7 @@ abstract class XcfaCoi(protected val xcfa: XCFA) {
     val toVisit = edge.target.outgoingEdges.toMutableList()
     val visited = mutableSetOf<XcfaEdge>()
     while (toVisit.isNotEmpty()) {
-      val visiting = toVisit.removeFirst()
+      val visiting = toVisit.removeAt(0)
       visited.add(visiting)
       val currentVars = visiting.collectVarsWithAccessType()
       addEdgeIfObserved(

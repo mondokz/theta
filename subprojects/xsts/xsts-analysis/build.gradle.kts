@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -13,12 +13,16 @@
  *  See the License for the specific language governing permissions and
  *  limitations under the License.
  */
+
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
+
 plugins {
     id("java-common")
     id("kotlin-common")
 }
 
 dependencies {
+    implementation(files(rootDir.resolve(Deps.delta)))
     implementation(project(":theta-analysis"))
     implementation(project(":theta-common"))
     implementation(project(":theta-core"))
@@ -26,6 +30,11 @@ dependencies {
     implementation(project(":theta-xsts"))
     testImplementation(project(":theta-solver-z3"))
     testImplementation(project(":theta-solver-z3-legacy"))
+    implementation(kotlin("stdlib-jdk8"))
     testImplementation(project(":theta-solver-smtlib"))
+    testImplementation(testFixtures(project(":theta-solver-smtlib")))
     testImplementation(project(":theta-solver-javasmt"))
+}
+repositories {
+    mavenCentral()
 }

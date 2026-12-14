@@ -25,7 +25,7 @@ import hu.bme.mit.theta.analysis.expl.ExplPrec;
 import hu.bme.mit.theta.analysis.expr.ExprAction;
 import hu.bme.mit.theta.analysis.expr.ExprState;
 import hu.bme.mit.theta.analysis.expr.StmtAction;
-import hu.bme.mit.theta.analysis.l2s.MonolithicL2SKt;
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.L2SMEPass;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
 import hu.bme.mit.theta.common.logging.Logger;
 import hu.bme.mit.theta.core.decl.VarDecl;
@@ -39,7 +39,7 @@ import hu.bme.mit.theta.sts.aiger.AigerParser2;
 import hu.bme.mit.theta.sts.aiger.AigerToSts;
 import hu.bme.mit.theta.sts.aiger.elements.AigerSystem;
 import hu.bme.mit.theta.sts.aiger.utils.AigerVisualizer;
-import hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt;
+import hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter;
 import hu.bme.mit.theta.sts.analysis.config.StsConfig;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
 import org.junit.Assume;
@@ -309,7 +309,7 @@ public class RLiveAigerTests {
 
         try {
             final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
-            var monolithicExpr = StsToMonolithicExprKt.toMonolithicExpr(AigerToSts.createLivenessSts(aigerSys, 0));
+            var monolithicExpr = new StsToMonolithicAdapter(AigerToSts.createLivenessSts(aigerSys, 0)).getMonolithicExpr();
 
             var checker = new RLiveChecker<ExplPrec>(monolithicExpr, new TempChecker<>(), true, false, Z3LegacySolverFactory.getInstance(), new ConsoleLogger(Logger.Level.VERBOSE));
 //            var checker = new KFairChecker<ExplPrec>(sts, new TempChecker<>());
@@ -338,7 +338,7 @@ public class RLiveAigerTests {
             final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
             var tempSTS = AigerToSts.createLivenessSts(aigerSys, 0);
 
-            var mon = MonolithicL2SKt.createMonolithicL2S(new MonolithicExpr(tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp()));
+            var mon = new L2SMEPass<>().forward(new MonolithicExpr(tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp())).getTransformOut();
             var sts = new STS(mon.getInitExpr(), mon.getTransExpr(), mon.getPropExpr());
 
             StsConfig<? extends State, ? extends Action, ? extends Prec> config =
@@ -373,14 +373,14 @@ public class RLiveAigerTests {
             for (VarDecl<?> v : tempSTS.getVars()) {
                 indexingBuilder.inc(v);
             }
-            var mon = MonolithicL2SKt.createMonolithicL2S(new MonolithicExpr(
+            var mon = new L2SMEPass<>().forward(new MonolithicExpr(
                     tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp(), indexingBuilder.build()
-            ));
+            )).getTransformOut();
 
 
             var solver = Z3LegacySolverFactory.getInstance().createSolver();
 
-            var checker = new BoundedChecker<ExprState, ExprAction>(
+            var checker = new BoundedChecker(
                 mon,
                 (iteration) -> iteration > 100, // timeout after 100 iterations
                 solver, // BMC solver
@@ -390,8 +390,6 @@ public class RLiveAigerTests {
                 (iteration) -> true,
                 Z3LegacySolverFactory.getInstance().createSolver(),
                 (iteration) -> true,
-                    (valuation -> new ExprStateStub(valuation.toExpr())), // valuation to state
-                (val1, val2) -> new ExprActionStub(Collections.emptyList()), // valuation pair to action
                     new ConsoleLogger(Logger.Level.VERBOSE)
             );
 

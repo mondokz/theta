@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -30,9 +30,7 @@ import static hu.bme.mit.theta.core.type.functype.FuncExprs.Func;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Add;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Eq;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
-import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 import hu.bme.mit.theta.common.Tuple2;
 import hu.bme.mit.theta.core.decl.ConstDecl;
@@ -53,21 +51,26 @@ import hu.bme.mit.theta.core.type.inttype.IntEqExpr;
 import hu.bme.mit.theta.core.type.inttype.IntExprs;
 import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.solver.Solver;
+import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.SolverStatus;
 import hu.bme.mit.theta.solver.UCSolver;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
-public final class Z3SolverTest {
+public class Z3SolverTest {
+
+    protected SolverFactory solverFactory() {
+        return Z3SolverFactory.getInstance();
+    }
 
     private Solver solver;
 
-    @Before
+    @BeforeEach
     public void setup() {
-        solver = Z3SolverFactory.getInstance().createSolver();
+        solver = solverFactory().createSolver();
     }
 
     @Test
@@ -93,7 +96,7 @@ public final class Z3SolverTest {
 
     @Test
     public void testTrack() {
-        final UCSolver solver = Z3SolverFactory.getInstance().createUCSolver();
+        final UCSolver solver = solverFactory().createUCSolver();
         final ConstDecl<BoolType> ca = Const("a", BoolExprs.Bool());
         final Expr<BoolType> expr = BoolExprs.And(ca.getRef(), True());
 
@@ -137,7 +140,7 @@ public final class Z3SolverTest {
         assertEquals(ca.getType(), val.getType());
     }
 
-    // @Test
+    @Test
     public void testArray() {
         final ConstDecl<ArrayType<IntType, IntType>> arr = Const("arr", Array(Int(), Int()));
 
@@ -158,7 +161,7 @@ public final class Z3SolverTest {
         assertEquals(Int(2), Read(valLit, Int(1)).eval(ImmutableValuation.empty()));
     }
 
-    // @Test
+    @Test
     public void testArrayInit() {
         final ConstDecl<ArrayType<IntType, IntType>> arr = Const("arr", Array(Int(), Int()));
         var elems = new ArrayList<Tuple2<Expr<IntType>, Expr<IntType>>>();
@@ -211,13 +214,17 @@ public final class Z3SolverTest {
         assertTrue(status.isSat());
     }
 
-    @Test(expected = IllegalArgumentException.class)
+    @Test
     public void testResetStack() {
-        solver.push();
-        solver.push();
-        solver.pop();
-        solver.reset();
-        solver.pop();
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> {
+                    solver.push();
+                    solver.push();
+                    solver.pop();
+                    solver.reset();
+                    solver.pop();
+                });
     }
 
     @Test

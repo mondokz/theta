@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -23,8 +23,10 @@ import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState.Companion.createLookup
 import hu.bme.mit.theta.xcfa.analysis.por.XcfaAasporLts
 import hu.bme.mit.theta.xcfa.analysis.por.XcfaSporLts
 import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.passes.changeVars
 import java.util.*
 import java.util.function.Predicate
+import kotlin.random.Random
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -34,7 +36,7 @@ class XcfaStateLtsTest {
   fun testApply() {
     val actionOrder: MutableList<(XcfaState<PtrState<ExplState>>) -> XcfaAction> = ArrayList()
     val expectations: MutableList<Predicate<XcfaState<PtrState<ExplState>>>> = ArrayList()
-    val lts = getXcfaLts()
+    val lts = getXcfaLts(Random(-1))
     lateinit var initState: XcfaState<PtrState<ExplState>>
     lateinit var xcfa: XCFA
 
@@ -66,14 +68,14 @@ class XcfaStateLtsTest {
             0,
             XcfaProcessState(
               locs = LinkedList(listOf(edges[1].source)),
-              varLookup = LinkedList(listOf(createLookup(xcfa.initProcedures[0].first, "T0", "P0"))),
+              varLookup = LinkedList(listOf(xcfa.initProcedures[0].first.createLookup("T0", "P0"))),
             ),
           )
         ),
         PtrState(ExplState.bottom()),
       )
-    val sporLts = XcfaSporLts(xcfa)
-    val aasporLts = XcfaAasporLts(xcfa, LinkedHashMap())
+    val sporLts = XcfaSporLts(xcfa, Random(-1))
+    val aasporLts = XcfaAasporLts(xcfa, LinkedHashMap(), Random(-1))
 
     actionOrder.add { XcfaAction(0, edges[1]) }
     expectations.add {
@@ -114,7 +116,7 @@ class XcfaStateLtsTest {
         it.processes[0]!!.locs.peek() == edges[2].target &&
         it.processes[it.foreignKey()!!]!!.locs.size == 1 &&
         it.processes[it.foreignKey()!!]!!.locs.peek() == edges[0].source &&
-        lts.getEnabledActionsFor(it).size == 2 &&
+        lts.getEnabledActionsFor(it).size == 1 &&
         sporLts.getEnabledActionsFor(it).size == 1 &&
         aasporLts.getEnabledActionsFor(it, emptyList(), ExplPrec.empty()).size == 1
     }
@@ -126,7 +128,7 @@ class XcfaStateLtsTest {
         it.processes[0]!!.locs.peek() == edges[2].target &&
         it.processes[it.foreignKey()!!]!!.locs.size == 1 &&
         it.processes[it.foreignKey()!!]!!.locs.peek() == edges[0].target &&
-        lts.getEnabledActionsFor(it).size == 2 &&
+        lts.getEnabledActionsFor(it).size == 1 &&
         sporLts.getEnabledActionsFor(it).size == 1 &&
         aasporLts.getEnabledActionsFor(it, emptyList(), ExplPrec.empty()).size == 1
     }
@@ -158,9 +160,12 @@ class XcfaStateLtsTest {
     var state = initState
     for ((index, xcfaAction) in actionOrder.withIndex()) {
       println("Test $index: $xcfaAction")
-      val newState = state.apply(xcfaAction(state))
-      assertTrue(expectations[index].test(newState.first))
-      state = newState.first
+      val action = xcfaAction(state)
+      val varLookUp = state.processes[action.pid]!!.varLookup.peek()
+      val newAction = action.withLabel(SequenceLabel(listOf(action.label.changeVars(varLookUp))))
+      val newState = state.apply(newAction)
+      assertTrue(expectations[index].test(newState))
+      state = newState
       println("Test $index OK")
     }
   }

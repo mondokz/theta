@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -24,7 +24,10 @@ import hu.bme.mit.theta.core.stmt.Stmts.*
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.LitExpr
 import hu.bme.mit.theta.core.type.Type
+import hu.bme.mit.theta.core.type.anytype.Dereference
+import hu.bme.mit.theta.core.type.anytype.Exprs.Reference
 import hu.bme.mit.theta.core.type.booltype.BoolType
+import hu.bme.mit.theta.core.type.inttype.IntExprs.Int
 import hu.bme.mit.theta.grammar.dsl.SimpleScope
 import hu.bme.mit.theta.grammar.dsl.expr.ExpressionWrapper
 import hu.bme.mit.theta.xcfa.passes.ProcedurePassManager
@@ -43,6 +46,21 @@ class VarContext(val builder: XcfaBuilder, private val local: Boolean) {
         varDecl,
         ExpressionWrapper(SimpleScope(SymbolTable()), initValue).instantiate(Env()) as LitExpr<*>,
         local,
+      )
+    )
+    return varDecl
+  }
+
+  fun global(name: String, type: Type, initValue: String?, atomic: Boolean): VarDecl<Type> {
+    val varDecl = Var(name, type)
+    builder.addVar(
+      XcfaGlobalVar(
+        varDecl,
+        initValue?.let {
+          ExpressionWrapper(SimpleScope(SymbolTable()), it).instantiate(Env()) as LitExpr<*>
+        },
+        local,
+        atomic,
       )
     )
     return varDecl
@@ -147,6 +165,19 @@ class XcfaProcedureBuilderContext(val builder: XcfaProcedureBuilder) {
       return SequenceLabel(labelList)
     }
 
+    infix fun String.memassign(to: String): SequenceLabel {
+      val lhs: Dereference<Type, Type, Type> =
+        this@XcfaProcedureBuilderContext.builder.parse(this) as Dereference<Type, Type, Type>
+      val rhs: Expr<Type> = this@XcfaProcedureBuilderContext.builder.parse(to) as Expr<Type>
+      return lhs memassign rhs
+    }
+
+    infix fun Dereference<*, *, *>.memassign(to: Expr<*>): SequenceLabel {
+      val label = StmtLabel(MemoryAssign(this as Dereference<Type, Type, Type>, to as Expr<Type>))
+      labelList.add(label)
+      return SequenceLabel(labelList)
+    }
+
     fun assume(value: String): SequenceLabel {
       val expr = this@XcfaProcedureBuilderContext.builder.parse(value) as Expr<BoolType>
       val label = StmtLabel(Assume(expr))
@@ -180,7 +211,7 @@ class XcfaProcedureBuilderContext(val builder: XcfaProcedureBuilder) {
           else if (it is String) this@XcfaProcedureBuilderContext.builder.parse(it)
           else error("Bad type")
         }
-      val label = InvokeLabel(this.builder.name, exprs, EmptyMetaData)
+      val label = InvokeLabel(this.builder, exprs, EmptyMetaData)
       this@SequenceLabelContext.labelList.add(label)
       return SequenceLabel(this@SequenceLabelContext.labelList)
     }
@@ -192,7 +223,8 @@ class XcfaProcedureBuilderContext(val builder: XcfaProcedureBuilder) {
           else if (it is String) this@XcfaProcedureBuilderContext.builder.parse(it)
           else error("Bad type")
         }
-      val label = InvokeLabel(this, exprs, EmptyMetaData)
+      // param directions aren't available, so we use INOUT to fit all
+      val label = InvokeLabel(this, exprs.map { it to ParamDirection.INOUT }, EmptyMetaData)
       this@SequenceLabelContext.labelList.add(label)
       return SequenceLabel(this@SequenceLabelContext.labelList)
     }
@@ -274,8 +306,28 @@ class XcfaProcedureBuilderContext(val builder: XcfaProcedureBuilder) {
       return SequenceLabel(labelList)
     }
 
-    fun fence(vararg content: String): SequenceLabel {
-      val label = FenceLabel(content.toSet(), EmptyMetaData)
+    fun atomic_begin(): SequenceLabel {
+      val label = AtomicBeginLabel()
+      labelList.add(label)
+      return SequenceLabel(labelList)
+    }
+
+    fun atomic_end(): SequenceLabel {
+      val label = AtomicEndLabel()
+      labelList.add(label)
+      return SequenceLabel(labelList)
+    }
+
+    fun mutex_lock(handle: String): SequenceLabel {
+      val mutex = this@XcfaProcedureBuilderContext.builder.lookup(handle)
+      val label = MutexLockLabel(Reference(mutex.ref, Int()))
+      labelList.add(label)
+      return SequenceLabel(labelList)
+    }
+
+    fun mutex_unlock(handle: String): SequenceLabel {
+      val mutex = this@XcfaProcedureBuilderContext.builder.lookup(handle)
+      val label = MutexUnlockLabel(Reference(mutex.ref, Int()))
       labelList.add(label)
       return SequenceLabel(labelList)
     }
@@ -292,11 +344,9 @@ class XcfaProcedureBuilderContext(val builder: XcfaProcedureBuilder) {
   }
 
   infix fun String.to(to: String): (lambda: SequenceLabelContext.() -> SequenceLabel) -> XcfaEdge {
-    val loc1 = locationLut.getOrElse(this) { XcfaLocation(this, metadata = EmptyMetaData) }
-    locationLut.putIfAbsent(this, loc1)
+    val loc1 = locationLut.getOrPut(this) { XcfaLocation(this, metadata = EmptyMetaData) }
     builder.addLoc(loc1)
-    val loc2 = locationLut.getOrElse(to) { XcfaLocation(to, metadata = EmptyMetaData) }
-    locationLut.putIfAbsent(to, loc2)
+    val loc2 = locationLut.getOrPut(to) { XcfaLocation(to, metadata = EmptyMetaData) }
     builder.addLoc(loc2)
     return { lambda ->
       val edge = XcfaEdge(loc1, loc2, lambda(SequenceLabelContext()), EmptyMetaData)

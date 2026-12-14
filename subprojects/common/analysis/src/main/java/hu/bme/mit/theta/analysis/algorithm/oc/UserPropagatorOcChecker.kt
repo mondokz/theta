@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -19,13 +19,12 @@ import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.type.Expr
 import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.solver.Solver
+import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverStatus
-import hu.bme.mit.theta.solver.javasmt.JavaSMTSolverFactory
-import hu.bme.mit.theta.solver.javasmt.JavaSMTUserPropagator
+import hu.bme.mit.theta.solver.UserPropagator
 import java.util.*
-import org.sosy_lab.java_smt.SolverContextFactory.Solvers.Z3
 
-class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
+class UserPropagatorOcChecker<E : Event>(solverFactory: SolverFactory) : OcCheckerBase<E>() {
 
   private lateinit var writes: Map<VarDecl<*>, List<E>>
   private lateinit var rfs: Map<VarDecl<*>, Set<Relation<E>>>
@@ -36,8 +35,8 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
   private lateinit var interferenceCondToEvents: Map<Expr<BoolType>, List<Pair<E, E>>>
   private val partialAssignment = Stack<PropagatorOcAssignment<E>>()
 
-  private val userPropagator: JavaSMTUserPropagator =
-    object : JavaSMTUserPropagator() {
+  private val userPropagator: UserPropagator =
+    object : UserPropagator() {
       override fun onKnownValue(expr: Expr<BoolType>, value: Boolean) {
         if (value) propagate(expr)
       }
@@ -45,7 +44,7 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
       override fun onFinalCheck() =
         flatWrites
           .filter { w -> w.guard.isEmpty() || partialAssignment.any { it.event == w } }
-          .forEach { w -> propagate(w) }
+          .forEach { w -> if (propagate(w)) return }
 
       override fun onPush() {
         solverLevel++
@@ -58,7 +57,7 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
   private constructor(
     stack: Stack<PropagatorOcAssignment<E>>,
     val solverLevel: Int,
-    rels: Array<Array<Reason?>> = stack.peek().rels.copy(),
+    rels: GlobalRelation = stack.peek().rels.copy(),
     relation: Relation<E>? = null,
     event: E? = null,
     val interference: Pair<E, E>? = null,
@@ -70,7 +69,7 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
 
     constructor(
       stack: Stack<PropagatorOcAssignment<E>>,
-      rels: Array<Array<Reason?>>,
+      rels: GlobalRelation,
     ) : this(stack, 0, rels)
 
     constructor(
@@ -92,16 +91,17 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
     ) : this(stack, solverLevel, interference = i)
   }
 
-  override val solver: Solver =
-    JavaSMTSolverFactory.create(Z3, arrayOf()).createSolverWithPropagators(userPropagator)
+  override val solver: Solver = solverFactory.createSolverWithPropagators(userPropagator)
   private var solverLevel: Int = 0
 
   override fun check(
     events: Map<VarDecl<*>, Map<Int, List<E>>>,
     pos: List<Relation<E>>,
+    ppos: BooleanGlobalRelation,
     rfs: Map<VarDecl<*>, Set<Relation<E>>>,
     wss: Map<VarDecl<*>, Set<Relation<E>>>,
   ): SolverStatus? {
+    setProgramOrder(pos)
     writes =
       events.keys.associateWith { v ->
         events[v]!!.values.flatten().filter { it.type == EventType.WRITE }
@@ -112,10 +112,8 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
     this.wss = wss
     flatWss = wss.values.flatten()
 
-    val clkSize = events.values.flatMap { it.values.flatten() }.maxOf { it.clkId } + 1
-    val initialRels = Array(clkSize) { Array<Reason?>(clkSize) { null } }
-    pos.forEach { setAndClose(initialRels, it) }
-    PropagatorOcAssignment(partialAssignment, initialRels)
+    partialAssignment.clear() // left over from the previous check on the same solver
+    PropagatorOcAssignment(partialAssignment, getInitialRels(ppos))
     registerExpressions()
 
     val result = solver.check()
@@ -123,7 +121,7 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
     return finalWsCheck() ?: return result
   }
 
-  override fun getRelations(): Array<Array<Reason?>>? = partialAssignment.lastOrNull()?.rels?.copy()
+  override fun getHappensBefore(): GlobalRelation? = partialAssignment.lastOrNull()?.rels?.copy()
 
   private fun registerExpressions() {
     flatRfs.forEach { rf -> userPropagator.registerExpression(rf.declRef) }
@@ -131,97 +129,106 @@ class UserPropagatorOcChecker<E : Event> : OcCheckerBase<E>() {
       if (w.guard.isNotEmpty()) userPropagator.registerExpression(w.guardExpr)
     }
 
+    // Derived reasons name the interference of the read with the write (see DerivedReason), and Z3
+    // rejects a conflict over an expression that is not registered.
     val interferenceToEvents = mutableMapOf<Expr<BoolType>, MutableList<Pair<E, E>>>()
-    flatWrites.forEach { w1 ->
-      flatWrites.forEach { w2 ->
-        if (w1 != w2) {
-          w1.interferenceCond(w2)?.let {
+    flatRfs
+      .map { it.to }
+      .distinct()
+      .forEach { r ->
+        writes[r.const.varDecl]?.forEach { w ->
+          r.interferenceCond(w)?.let {
             userPropagator.registerExpression(it)
-            interferenceToEvents.getOrPut(it) { mutableListOf() }.add(w1 to w2)
+            interferenceToEvents.getOrPut(it) { mutableListOf() }.add(r to w)
           }
         }
       }
-    }
     interferenceCondToEvents = interferenceToEvents
   }
 
-  private fun interferenceKnown(w1: E, w2: E) =
-    w1.interferenceCond(w2) == null || partialAssignment.any { it.interference == w1 to w2 }
+  private fun interferenceKnown(r: E, w: E) =
+    r.interferenceCond(w) == null || partialAssignment.any { it.interference == r to w }
 
-  private fun propagate(expr: Expr<BoolType>) {
+  private fun propagate(expr: Expr<BoolType>): Boolean {
     flatRfs
       .find { it.declRef == expr }
       ?.let { rf ->
-        propagate(rf)
-        return
+        return propagate(rf)
       }
     flatWss
       .find { it.declRef == expr }
       ?.let { ws ->
-        propagate(ws)
-        return
+        return propagate(ws)
       }
-    flatWrites.filter { it.guardExpr == expr }.forEach { w -> propagate(w) }
-    interferenceCondToEvents[expr]?.forEach { (w1, w2) -> propagate(w1, w2) }
+    flatWrites.filter { it.guardExpr == expr }.forEach { w -> if (propagate(w)) return true }
+    interferenceCondToEvents[expr]?.forEach { (r, w) -> if (propagate(r, w)) return true }
+    return false
   }
 
-  private fun propagate(rel: Relation<E>) {
+  private fun propagate(rel: Relation<E>): Boolean {
     val assignment = PropagatorOcAssignment(partialAssignment, rel, solverLevel)
     val reason0 = setAndClose(assignment.rels, rel)
-    propagate(reason0)
+    if (propagate(reason0)) return true
 
     when (rel.type) {
       RelationType.RF -> {
         writes[rel.from.const.varDecl]!!
           .filter { w ->
             (w.guard.isEmpty() || partialAssignment.any { it.event == w }) &&
-              interferenceKnown(rel.from, w)
+              interferenceKnown(rel.to, w)
           }
           .forEach { w ->
             val reason = derive(assignment.rels, rel, w)
-            propagate(reason)
+            if (propagate(reason)) return true
           }
       }
 
       RelationType.WS -> {
         rfs[rel.from.const.varDecl]
-          ?.filter { rf -> rf.from == rel.from && partialAssignment.any { it.relation == rf } }
+          ?.filter { rf ->
+            rf.from == rel.from &&
+              partialAssignment.any { it.relation == rf } &&
+              interferenceKnown(rf.to, rel.to)
+          }
           ?.forEach { rf ->
             val reason = derive(assignment.rels, rf, rel.to)
-            propagate(reason)
+            if (propagate(reason)) return true
           }
       }
 
       else -> {}
     }
+
+    return false
   }
 
-  private fun propagate(w: E) {
+  private fun propagate(w: E): Boolean {
     check(w.type == EventType.WRITE)
     val assignment = PropagatorOcAssignment(partialAssignment, w, solverLevel)
 
     rfs[w.const.varDecl]
-      ?.filter { rf ->
-        partialAssignment.any { it.relation == rf } && interferenceKnown(rf.from, w)
-      }
+      ?.filter { rf -> partialAssignment.any { it.relation == rf } && interferenceKnown(rf.to, w) }
       ?.forEach { rf ->
         val reason = derive(assignment.rels, rf, w)
-        propagate(reason)
+        if (propagate(reason)) return true
       }
+
+    return false
   }
 
-  private fun propagate(w1: E, w2: E) {
-    check(w1.type == EventType.WRITE && w2.type == EventType.WRITE)
-    val assignment = PropagatorOcAssignment(partialAssignment, w1 to w2, solverLevel)
-    if (partialAssignment.none { it.event == w1 } || partialAssignment.none { it.event == w2 })
-      return
+  private fun propagate(r: E, w: E): Boolean {
+    check(r.type == EventType.READ && w.type == EventType.WRITE)
+    val assignment = PropagatorOcAssignment(partialAssignment, r to w, solverLevel)
+    if (w.guard.isNotEmpty() && partialAssignment.none { it.event == w }) return false
 
-    rfs[w1.const.varDecl]
-      ?.filter { rf -> rf.from == w1 && partialAssignment.any { it.relation == rf } }
+    rfs[r.const.varDecl]
+      ?.filter { rf -> rf.to == r && partialAssignment.any { it.relation == rf } }
       ?.forEach { rf ->
-        val reason = derive(assignment.rels, rf, w2)
-        propagate(reason)
+        val reason = derive(assignment.rels, rf, w)
+        if (propagate(reason)) return true
       }
+
+    return false
   }
 
   override fun propagate(reason: Reason?): Boolean {

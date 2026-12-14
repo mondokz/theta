@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -17,25 +17,29 @@ package hu.bme.mit.theta.core.utils;
 
 import static hu.bme.mit.theta.core.decl.Decls.Var;
 import static hu.bme.mit.theta.core.stmt.Stmts.Assign;
+import static hu.bme.mit.theta.core.stmt.Stmts.Assume;
+import static hu.bme.mit.theta.core.stmt.Stmts.Havoc;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
+import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.And;
+import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Or;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Geq;
 import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import hu.bme.mit.theta.core.decl.VarDecl;
+import hu.bme.mit.theta.core.stmt.NonDetStmt;
+import hu.bme.mit.theta.core.stmt.SequenceStmt;
 import hu.bme.mit.theta.core.stmt.Stmt;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.type.inttype.IntType;
 import java.util.Arrays;
 import java.util.Collection;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
-import org.junit.runners.Parameterized.Parameter;
-import org.junit.runners.Parameterized.Parameters;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-@RunWith(Parameterized.class)
 public final class WpStateTest {
 
     private static final VarDecl<IntType> VX = Var("x", Int());
@@ -52,17 +56,10 @@ public final class WpStateTest {
 
     private static final Stmt ASSIGN_X_1 = Assign(VX, Int(1));
     private static final Stmt ASSIGN_Y_X = Assign(VY, X);
-
-    @Parameter(0)
     public Expr<BoolType> expr;
-
-    @Parameter(1)
     public Stmt stmt;
-
-    @Parameter(2)
     public Expr<BoolType> expectedWp;
 
-    @Parameters
     public static Collection<Object[]> data() {
         return Arrays.asList(
                 new Object[][] {
@@ -79,8 +76,10 @@ public final class WpStateTest {
                 });
     }
 
-    @Test
-    public void test() {
+    @MethodSource("data")
+    @ParameterizedTest
+    public void test(Expr<BoolType> expr, Stmt stmt, Expr<BoolType> expectedWp) {
+        initWpStateTest(expr, stmt, expectedWp);
         // Arrange
         final WpState state = WpState.of(expr);
 
@@ -90,5 +89,30 @@ public final class WpStateTest {
 
         // Assert
         assertEquals(expectedWp, actualWp);
+    }
+
+    @Test
+    public void testSequenceAndNonDet() {
+        final Stmt seq = SequenceStmt.of(List.of(ASSIGN_Y_X, ASSIGN_X_1));
+        assertEquals(GEQ_1_X, ExprUtils.simplify(WpState.of(GEQ_X_Y).wp(seq).getExpr()));
+
+        final Stmt nonDet = NonDetStmt.of(List.of(Assume(GEQ_X_1), Assume(GEQ_1_X)));
+        assertEquals(
+                Or(And(GEQ_X_1, GEQ_1_Y), And(GEQ_1_X, GEQ_1_Y)),
+                WpState.of(GEQ_1_Y).wep(nonDet).getExpr());
+    }
+
+    @Test
+    public void testHavocsInBranchesGetDistinctConstants() {
+        final Stmt nonDet = NonDetStmt.of(List.of(Havoc(VX), Havoc(VY)));
+        final WpState result = WpState.of(GEQ_X_Y).wep(nonDet);
+        assertEquals(2, result.getConstCount());
+        assertEquals(2, ExprUtils.getConstants(result.getExpr()).size());
+    }
+
+    public void initWpStateTest(Expr<BoolType> expr, Stmt stmt, Expr<BoolType> expectedWp) {
+        this.expr = expr;
+        this.stmt = stmt;
+        this.expectedWp = expectedWp;
     }
 }

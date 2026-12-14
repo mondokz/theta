@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -20,7 +20,7 @@ import static hu.bme.mit.theta.core.utils.TypeUtils.cast;
 
 import com.google.common.collect.ImmutableList;
 import hu.bme.mit.theta.common.Tuple2;
-import hu.bme.mit.theta.common.container.Containers;
+import hu.bme.mit.theta.common.collection.CollectionUtil;
 import hu.bme.mit.theta.core.decl.ConstDecl;
 import hu.bme.mit.theta.core.decl.Decl;
 import hu.bme.mit.theta.core.decl.IndexedConstDecl;
@@ -31,11 +31,7 @@ import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.Type;
 import hu.bme.mit.theta.core.type.anytype.RefExpr;
-import hu.bme.mit.theta.core.type.booltype.AndExpr;
-import hu.bme.mit.theta.core.type.booltype.BoolType;
-import hu.bme.mit.theta.core.type.booltype.ExistsExpr;
-import hu.bme.mit.theta.core.type.booltype.ForallExpr;
-import hu.bme.mit.theta.core.type.booltype.NotExpr;
+import hu.bme.mit.theta.core.type.booltype.*;
 import hu.bme.mit.theta.core.type.functype.FuncAppExpr;
 import hu.bme.mit.theta.core.utils.IndexedVars.Builder;
 import hu.bme.mit.theta.core.utils.indexings.VarIndexing;
@@ -76,7 +72,7 @@ public final class ExprUtils {
      * @return Set of atoms
      */
     public static Set<Expr<BoolType>> getAtoms(final Expr<BoolType> expr) {
-        final Set<Expr<BoolType>> atoms = Containers.createSet();
+        final Set<Expr<BoolType>> atoms = CollectionUtil.createSet();
         collectAtoms(expr, atoms);
         return atoms;
     }
@@ -99,6 +95,15 @@ public final class ExprUtils {
      */
     public static Expr<BoolType> transformEquiSatCnf(final Expr<BoolType> expr) {
         return new ExprCnfTransformer().transformEquiSat(expr);
+    }
+
+    public static OrExpr toDnf(final Expr<BoolType> expr) {
+        if (expr instanceof OrExpr) {
+            var ops = expr.getOps().stream().map(it -> toDnf((Expr<BoolType>) it)).toList();
+            return OrExpr.of(ops.stream().flatMap(or -> or.getOps().stream()).toList());
+        } else {
+            return OrExpr.of(List.of(expr));
+        }
     }
 
     /**
@@ -167,7 +172,7 @@ public final class ExprUtils {
      * @return Set of variables appearing in the expression
      */
     public static Set<ParamDecl<?>> getParams(final Expr<?> expr) {
-        final Set<ParamDecl<?>> vars = Containers.createSet();
+        final Set<ParamDecl<?>> vars = CollectionUtil.createSet();
         collectParams(expr, vars);
         return vars;
     }
@@ -179,7 +184,7 @@ public final class ExprUtils {
      * @return Set of variables appearing in the expressions
      */
     public static Set<ParamDecl<?>> getParams(final Iterable<? extends Expr<?>> exprs) {
-        final Set<ParamDecl<?>> vars = Containers.createSet();
+        final Set<ParamDecl<?>> vars = CollectionUtil.createSet();
         collectParams(exprs, vars);
         return vars;
     }
@@ -221,7 +226,7 @@ public final class ExprUtils {
      * @return Set of variables appearing in the expression
      */
     public static Set<VarDecl<?>> getVars(final Expr<?> expr) {
-        final Set<VarDecl<?>> vars = Containers.createSet();
+        final Set<VarDecl<?>> vars = CollectionUtil.createSet();
         collectVars(expr, vars);
         return vars;
     }
@@ -233,7 +238,7 @@ public final class ExprUtils {
      * @return Set of variables appearing in the expressions
      */
     public static Set<VarDecl<?>> getVars(final Iterable<? extends Expr<?>> exprs) {
-        final Set<VarDecl<?>> vars = Containers.createSet();
+        final Set<VarDecl<?>> vars = CollectionUtil.createSet();
         collectVars(exprs, vars);
         return vars;
     }

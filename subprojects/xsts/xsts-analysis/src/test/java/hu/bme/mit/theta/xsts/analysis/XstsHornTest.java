@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,11 +15,10 @@
  */
 package hu.bme.mit.theta.xsts.analysis;
 
-import static org.junit.Assert.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.chc.HornChecker;
-import hu.bme.mit.theta.common.OsHelper;
 import hu.bme.mit.theta.common.logging.ConsoleLogger;
 import hu.bme.mit.theta.common.logging.Logger;
 import hu.bme.mit.theta.common.logging.Logger.Level;
@@ -27,6 +26,7 @@ import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.SolverManager;
 import hu.bme.mit.theta.solver.javasmt.JavaSMTSolverManager;
 import hu.bme.mit.theta.solver.smtlib.SmtLibSolverManager;
+import hu.bme.mit.theta.solver.smtlib.testing.SolverInstallations;
 import hu.bme.mit.theta.xsts.XSTS;
 import hu.bme.mit.theta.xsts.analysis.util.ChcUtilsKt;
 import hu.bme.mit.theta.xsts.dsl.XstsDslManager;
@@ -36,30 +36,22 @@ import java.io.SequenceInputStream;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collection;
-import org.junit.Assume;
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-@RunWith(value = Parameterized.class)
 public class XstsHornTest {
 
     private static final Path SMTLIB_HOME = SmtLibSolverManager.HOME;
-
-    @Parameterized.Parameter(value = 0)
     public String filePath;
-
-    @Parameterized.Parameter(value = 1)
     public String propPath;
-
-    @Parameterized.Parameter(value = 2)
     public boolean safe;
-
-    @Parameterized.Parameter(value = 3)
     public String solverString;
 
-    @Parameterized.Parameters(name = "{index}: {0}, {1}, {2}, {3}")
     public static Collection<Object[]> data() {
         return Arrays.asList(
                 new Object[][] {
@@ -506,6 +498,18 @@ public class XstsHornTest {
                         true,
                         "golem:0.5.0"
                     },
+                    {
+                        "src/test/resources/model/localvars_same_name.xsts",
+                        "src/test/resources/property/localvars_same_name.prop",
+                        false,
+                        "z3:4.13.0"
+                    },
+                    {
+                        "src/test/resources/model/localvars_shadow.xsts",
+                        "src/test/resources/property/localvars_shadow.prop",
+                        false,
+                        "z3:4.13.0"
+                    },
 
                     //                {"src/test/resources/model/loopxy.xsts",
                     // "src/test/resources/property/loopxy.prop",
@@ -536,34 +540,25 @@ public class XstsHornTest {
                 });
     }
 
-    @Before
-    public void installSolver() {
-        if (solverString.contains("Z3") || solverString.contains("JavaSMT")) {
-            return;
-        }
-        Assume.assumeTrue(
-                OsHelper.getOs()
-                        == OsHelper.OperatingSystem
-                                .LINUX); // chc solvers are only properly on linux
-        try (final var solverManager =
-                SmtLibSolverManager.create(SMTLIB_HOME, new ConsoleLogger(Level.DETAIL))) {
-            String solverVersion = SmtLibSolverManager.getSolverVersion(solverString);
-            String solverName = SmtLibSolverManager.getSolverName(solverString);
-            if (solverManager.managesSolver(solverString)
-                    && !solverManager
-                            .getInstalledVersions(solverName)
-                            .contains(
-                                    solverManager.getVersionString(
-                                            solverName, solverVersion, false))) {
-                solverManager.install(solverName, solverVersion, solverVersion, null, false);
-            }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+    /**
+     * Every solver used by {@link #data()}. Installing them up front — rather than from the test
+     * itself — keeps the download out of the {@link Timeout} the test methods carry: a test that
+     * had to fetch its solver first used to blow that budget and fail.
+     */
+    private static final Collection<String> SOLVERS =
+            List.of("z3:4.13.0", "eldarica:2.1", "golem:0.5.0");
+
+    @BeforeAll
+    public static void installSolvers() {
+        SOLVERS.forEach(SolverInstallations::installOrSkip);
     }
 
-    @Test(timeout = 10_000)
-    public void test() throws Exception {
+    @MethodSource("data")
+    @ParameterizedTest(name = "{index}: {0}, {1}, {2}, {3}")
+    @Timeout(value = 10_000, unit = TimeUnit.MILLISECONDS)
+    public void test(String filePath, String propPath, boolean safe, String solverString)
+            throws Exception {
+        initXstsHornTest(filePath, propPath, safe, solverString);
         final Logger logger = new ConsoleLogger(Level.SUBSTEP);
         SolverManager.registerSolverManager(
                 hu.bme.mit.theta.solver.z3legacy.Z3SolverManager.create());
@@ -575,7 +570,7 @@ public class XstsHornTest {
         try {
             solverFactory = SolverManager.resolveSolverFactory(solverString);
         } catch (Exception e) {
-            Assume.assumeNoException(e);
+            Assumptions.assumeFalse(true, e::toString);
             return;
         }
 
@@ -600,5 +595,13 @@ public class XstsHornTest {
         } finally {
             SolverManager.closeAll();
         }
+    }
+
+    public void initXstsHornTest(
+            String filePath, String propPath, boolean safe, String solverString) {
+        this.filePath = filePath;
+        this.propPath = propPath;
+        this.safe = safe;
+        this.solverString = solverString;
     }
 }

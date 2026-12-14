@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -23,150 +23,247 @@ import hu.bme.mit.theta.analysis.ptr.PtrState
 import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.model.ImmutableValuation
 import hu.bme.mit.theta.core.model.Valuation
+import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.type.booltype.BoolLitExpr
+import hu.bme.mit.theta.core.utils.ExprUtils
+import hu.bme.mit.theta.xcfa.analysis.MutexState
 import hu.bme.mit.theta.xcfa.analysis.XcfaAction
 import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState
+import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState.Companion.createLookup
 import hu.bme.mit.theta.xcfa.analysis.XcfaState
-import hu.bme.mit.theta.xcfa.getFlatLabels
-import hu.bme.mit.theta.xcfa.isAtomicBegin
-import hu.bme.mit.theta.xcfa.isAtomicEnd
-import hu.bme.mit.theta.xcfa.model.XCFA
-import hu.bme.mit.theta.xcfa.model.XcfaEdge
-import hu.bme.mit.theta.xcfa.model.XcfaLocation
+import hu.bme.mit.theta.xcfa.model.*
+import hu.bme.mit.theta.xcfa.model.AtomicFenceLabel.Companion.ATOMIC_MUTEX
+import hu.bme.mit.theta.xcfa.passes.changeVars
+import hu.bme.mit.theta.xcfa.utils.collectVars
+import hu.bme.mit.theta.xcfa.utils.dereferences
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.*
 
 /** Extracts an error trace from the given model. */
 internal class XcfaOcTraceExtractor(
   private val xcfa: XCFA,
   private val ocChecker: OcChecker<E>,
-  private val threads: Set<Thread>,
-  private val events: Map<VarDecl<*>, Map<Int, List<E>>>,
-  private val violations: List<Violation>,
-  private val pos: List<R>,
+  private val eventGraph: XcfaToEventGraph.EventGraph,
 ) {
+
+  private val threads: Set<Thread> = eventGraph.threads
+  private val events: Map<VarDecl<*>, Map<Int, List<E>>> = eventGraph.events
+  private val violations: List<Violation> = eventGraph.violations
+  private val pos: List<R> = eventGraph.pos
+
+  // Per-thread renaming of procedure-local variables (params + locals) to thread-instance-specific
+  // decls (`T<pid>::_::name`). The event graph already distinguishes thread instances internally
+  // (see `threadVar` in XcfaToEventGraph), but the extracted trace is rebuilt from the raw XCFA
+  // edges, whose labels carry the bare, instance-agnostic decls. Without this renaming two
+  // concurrent instances of the same procedure (e.g. a thread spawned in a loop) would share one
+  // local in the linearized trace, so one instance's write clobbers the other's and the sequential
+  // re-check in XcfaTraceConcretizer reports a spurious "Infeasible trace". The `T<pid>::_::`
+  // prefix
+  // matches the convention used by the interleaving analysis and stripped by the witness writer.
+  private val pidLookups: Map<Int, Map<VarDecl<*>, VarDecl<*>>> =
+    threads.associate { it.pid to it.procedure.createLookup("T${it.pid}") }
+
+  /**
+   * Returns [this] edge with its label rewritten to use thread [pid]'s instance-specific local
+   * vars.
+   */
+  private fun XcfaEdge.renamedFor(pid: Int): XcfaEdge {
+    val lookup = pidLookups[pid]
+    if (lookup.isNullOrEmpty()) return this
+    return XcfaEdge(source, target, label.changeVars(lookup), metadata)
+  }
 
   internal val trace: Trace<XcfaState<out PtrState<out ExprState>>, XcfaAction>
     get() {
-      check(ocChecker.solver.status.isSat)
-      val model = ocChecker.solver.model ?: error("No model found for trace extraction.")
-      val stateList = mutableListOf<XcfaState<PtrState<ExplState>>>()
-      val actionList = mutableListOf<XcfaAction>()
-      val valuation = model.toMap()
-      val (eventTrace, violation) = getEventTrace(model)
-
-      val processes =
-        threads.associate { t ->
-          t.pid to
-            XcfaProcessState(
-              locs = LinkedList(listOf(t.procedure.initLoc)),
-              varLookup = LinkedList(listOf()),
-            )
-        }
-      var explState = PtrState(ExplState.of(ImmutableValuation.from(mapOf())))
-      stateList.add(XcfaState(xcfa, processes, explState))
-      var lastEdge: XcfaEdge = eventTrace[0].edge
-
-      for ((index, event) in eventTrace.withIndex()) {
-        valuation[event.const]?.let {
-          val newVal =
-            explState.innerState.`val`.toMap().toMutableMap().apply { put(event.const.varDecl, it) }
-          explState = PtrState(ExplState.of(ImmutableValuation.from(newVal)))
-        }
-
-        val nextEdge = eventTrace.getOrNull(index + 1)?.edge
-        if (nextEdge != lastEdge) {
-          extend(stateList.last(), event.pid, lastEdge.source, explState.innerState)?.let {
-            (midActions, midStates) ->
-            actionList.addAll(midActions)
-            stateList.addAll(midStates)
-          }
-
-          val state = stateList.last()
-          actionList.add(XcfaAction(event.pid, lastEdge))
-          stateList.add(
-            state.copy(
-              processes =
-                state.processes.toMutableMap().apply {
-                  put(
-                    event.pid,
-                    XcfaProcessState(
-                      locs = LinkedList(listOf(lastEdge.target)),
-                      varLookup = LinkedList(emptyList()),
-                    ),
-                  )
-                },
-              sGlobal = explState,
-              mutexes = state.mutexes.update(lastEdge, event.pid),
-            )
-          )
-          lastEdge = nextEdge ?: break
-        }
-      }
-
-      if (!stateList.last().processes[violation.pid]!!.locs.peek().error) {
-        extend(stateList.last(), violation.pid, violation.errorLoc, explState.innerState)?.let {
-          (midActions, midStates) ->
-          actionList.addAll(midActions)
-          stateList.addAll(midStates)
-        }
-      }
-
-      return Trace.of(stateList, actionList)
+      val model = model()
+      val violation = violations.first { (it.guard.eval(model) as BoolLitExpr).value }
+      val lastEvent = violation.lastEvents.first { it.enabled(model) == true }
+      return trace(
+        model,
+        getEventTrace(model, lastEvent.clkId, true),
+        violation.pid to violation.errorLoc,
+      )
     }
 
-  private fun getEventTrace(model: Valuation): Pair<List<E>, Violation> {
-    val valuation = model.toMap()
-    val violation = violations.first { (it.guard.eval(model) as BoolLitExpr).value }
-
-    val relations = ocChecker.getRelations()!!
-    val reverseRelations =
-      Array(relations.size) { i -> Array(relations.size) { j -> relations[j][i] } }
-    val eventsByClk = events.values.flatMap { it.values.flatten() }.groupBy { it.clkId }
-
-    val lastEvents = violation.lastEvents.filter { it.enabled(model) == true }.toMutableList()
-    val finished = mutableListOf<E>() // topological order
-    while (lastEvents.isNotEmpty()) { // DFS from startEvents as root nodes
-      val stack = Stack<StackItem>()
-      stack.push(StackItem(lastEvents.removeFirst()))
-      while (stack.isNotEmpty()) {
-        val top = stack.peek()
-        if (top.eventsToVisit == null) {
-          val previous =
-            reverseRelations[top.event.clkId]
-              .flatMapIndexed { i, r -> if (r == null) listOf() else eventsByClk[i] ?: listOf() }
-              .filter { it.enabled(model) == true } union
-              pos
-                .filter {
-                  it.to == top.event &&
-                    it.enabled(valuation) == true &&
-                    it.from.enabled(model) == true
-                }
-                .map { it.from }
-          top.eventsToVisit = previous.toMutableList()
-        }
-
-        if (top.eventsToVisit!!.isEmpty()) {
-          stack.pop()
-          finished.add(top.event)
-          continue
-        }
-
-        val visiting =
-          top.eventsToVisit!!.find { it.clkId == top.event.clkId } ?: top.eventsToVisit!!.first()
-        top.eventsToVisit!!.remove(visiting)
-        if (visiting !in finished) {
-          stack.push(StackItem(visiting))
-        }
-      }
-    }
-    return finished to violation
+  /** The trace to the state in which the racing accesses [e1] and [e2] are both enabled. */
+  internal fun raceTrace(e1: E, e2: E): Trace<XcfaState<out PtrState<out ExprState>>, XcfaAction> {
+    val model = model()
+    val first = if (ocChecker.getHappensBefore()!![e1.clkId, e2.clkId] != null) e1 else e2
+    val eventTrace = getEventTrace(model, first.clkId, false)
+    // an access in an atomic block goes last: moving it in takes the atomic lock, which moving the
+    // other process would first have to release
+    val targets = listOf(e1, e2).sortedBy { it.inAtomicBlock }.map { it.pid to it.edge.source }
+    return trace(model, eventTrace, *targets.toTypedArray())
   }
+
+  private fun model(): Valuation {
+    check(ocChecker.solver.status.isSat)
+    return ocChecker.solver.model ?: error("No model found for trace extraction.")
+  }
+
+  /** Replays [eventTrace], then moves each process of [targets] on to its target location. */
+  private fun trace(
+    model: Valuation,
+    eventTrace: List<E>,
+    vararg targets: Pair<Int, XcfaLocation>,
+  ): Trace<XcfaState<out PtrState<out ExprState>>, XcfaAction> {
+    val stateList = mutableListOf<XcfaState<PtrState<ExplState>>>()
+    val actionList = mutableListOf<XcfaAction>()
+    val valuation = model.toMap()
+    val processes =
+      mapOf(
+        0 to
+          XcfaProcessState(
+            locs = LinkedList(listOf(threads.find { it.pid == 0 }!!.procedure.initLoc)),
+            varLookup = noLookup(),
+          )
+      )
+    var explState = PtrState(ExplState.of(ImmutableValuation.from(mapOf())))
+    stateList.add(XcfaState(xcfa, processes, explState))
+    var lastEdge: XcfaEdge? = eventTrace.firstOrNull()?.edge
+
+    for ((index, event) in eventTrace.withIndex()) {
+      val edge = checkNotNull(lastEdge)
+      extend(stateList.last(), event.pid, edge.source, explState.innerState, model)?.let {
+        (midActions, midStates) ->
+        actionList.addAll(midActions)
+        stateList.addAll(midStates)
+      }
+
+      valuation[event.const]?.let {
+        val newVal =
+          explState.innerState.`val`.toMap().toMutableMap().apply { put(event.const.varDecl, it) }
+        explState = PtrState(ExplState.of(ImmutableValuation.from(newVal)))
+      }
+
+      var state = stateList.last()
+      val startedThread = threads.find { it.startEvent == event }
+      if (startedThread != null) {
+        state =
+          state.copy(
+            processes =
+              state.processes.toMutableMap().apply {
+                put(
+                  startedThread.pid,
+                  XcfaProcessState(
+                    locs = LinkedList(listOf(startedThread.procedure.initLoc)),
+                    varLookup = noLookup(),
+                  ),
+                )
+              }
+          )
+      }
+
+      val nextEvent = eventTrace.getOrNull(index + 1)
+      val nextEdge = nextEvent?.edge
+      if (nextEvent?.pid != event.pid || nextEdge != edge) {
+        actionList.add(XcfaAction(event.pid, edge.renamedFor(event.pid)))
+        stateList.add(
+          state.copy(
+            processes =
+              state.processes.toMutableMap().apply {
+                put(
+                  event.pid,
+                  XcfaProcessState(locs = LinkedList(listOf(edge.target)), varLookup = noLookup()),
+                )
+              },
+            sGlobal = explState,
+            mutexState = state.mutexState.update(edge, event.pid),
+          )
+        )
+        lastEdge = nextEdge ?: break
+      }
+    }
+
+    for ((pid, loc) in targets) {
+      val process = stateList.last().processes[pid] ?: continue
+      if (process.locs.peek() == loc) continue
+      extend(stateList.last(), pid, loc, explState.innerState, model)?.let { (midActions, midStates)
+        ->
+        actionList.addAll(midActions)
+        stateList.addAll(midStates)
+      }
+    }
+    return Trace.of(stateList, actionList)
+  }
+
+  /** The enabled events up to the atomic unit [startClk], in happens-before order. */
+  private fun getEventTrace(model: Valuation, startClk: Int, includeStart: Boolean): List<E> {
+    val relations = ocChecker.getHappensBefore()!!
+    val reverseRelations =
+      Array(relations.size) { i -> Array(relations.size) { j -> relations[j, i] } }
+    val eventsByClk = events.values.flatMap { it.values.flatten() }.groupBy { it.clkId }
+    val posByClk = pos.filter { it.from.clkId == it.to.clkId }.groupBy { it.from.clkId }
+
+    val finished = mutableListOf<Int>() // topological order
+    val stack = Stack<StackItem>()
+    stack.push(StackItem(startClk))
+    while (stack.isNotEmpty()) {
+      val top = stack.peek()
+      if (top.eventsToVisit == null) {
+        val previous =
+          reverseRelations[top.clk].mapIndexedNotNull { i, r -> if (r == null) null else i }
+        top.eventsToVisit = previous.toMutableList()
+      }
+
+      if (top.eventsToVisit!!.isEmpty()) {
+        stack.pop()
+        finished.add(top.clk)
+        continue
+      }
+
+      val visiting = top.eventsToVisit!!.find { it == top.clk - 1 } ?: top.eventsToVisit!!.first()
+      top.eventsToVisit!!.remove(visiting)
+      if (visiting !in finished) {
+        stack.push(StackItem(visiting))
+      }
+    }
+
+    if (!includeStart) finished.remove(startClk)
+    val eventTrace =
+      finished.flatMap { clk ->
+        val blockPos = posByClk[clk]?.filter { it.enabled(model) }?.toMutableSet() ?: mutableSetOf()
+        val deque: Deque<E> = LinkedList()
+        val event =
+          eventsByClk[clk]?.firstOrNull { it.enabled(model) == true } ?: return@flatMap emptyList()
+        deque.add(event)
+
+        while (blockPos.isNotEmpty()) {
+          blockPos
+            .find { it.to == deque.first }
+            ?.let {
+              blockPos.remove(it)
+              deque.addFirst(it.from)
+            }
+            ?: blockPos
+              .find { it.from == deque.last }
+              ?.let {
+                blockPos.remove(it)
+                deque.addLast(it.to)
+              }
+            ?: break
+        }
+
+        deque
+      }
+
+    return eventTrace
+  }
+
+  private data class StackItem(val clk: Int) {
+
+    var eventsToVisit: MutableList<Int>? = null
+  }
+
+  private fun R.enabled(model: Valuation): Boolean =
+    from.enabled(model) == true && to.enabled(model) == true
 
   private fun extend(
     state: XcfaState<PtrState<ExplState>>,
     pid: Int,
     to: XcfaLocation,
     explState: ExplState,
+    model: Valuation,
   ): Pair<List<XcfaAction>, List<XcfaState<PtrState<ExplState>>>>? {
     val actions = mutableListOf<XcfaAction>()
     val states = mutableListOf<XcfaState<PtrState<ExplState>>>()
@@ -174,39 +271,54 @@ internal class XcfaOcTraceExtractor(
 
     // extend the trace until the target location is reached
     while (
-      currentState.mutexes[""]?.equals(pid) == false ||
-        currentState.processes[pid]!!.locs.peek() != to
+      currentState.processes[pid]!!.locs.peek() != to ||
+        (currentState.mutexes[ATOMIC_MUTEX]?.keys?.first() ?: pid) != pid
     ) {
-      val stepPid = currentState.mutexes[""] ?: pid // finish atomic block first
+      // finish atomic block first
+      val stepPid = currentState.mutexes[ATOMIC_MUTEX]?.keys?.first() ?: pid
+      val outgoing = currentState.processes[stepPid]!!.locs.peek().outgoingEdges
+      // local branches have no events: follow the edge whose path guard holds in the model
       val edge =
-        currentState.processes[stepPid]!!.locs.peek().outgoingEdges.firstOrNull() ?: return null
-      actions.add(XcfaAction(stepPid, edge))
+        outgoing.firstOrNull { e ->
+          eventGraph.edgeGuards[stepPid to e]?.let { ExprUtils.simplify(it, model) == True() }
+            ?: false
+        } ?: outgoing.firstOrNull() ?: return null
+      check(stepPid == pid || !edge.label.hasEvents()) {
+        "Atomic mutex is held by another thread which still has events in its atomic block."
+      }
+      actions.add(XcfaAction(stepPid, edge.renamedFor(stepPid)))
       currentState =
         currentState.copy(
           processes =
             currentState.processes.toMutableMap().apply {
               put(
                 stepPid,
-                XcfaProcessState(
-                  locs = LinkedList(listOf(edge.target)),
-                  varLookup = LinkedList(emptyList()),
-                ),
+                XcfaProcessState(locs = LinkedList(listOf(edge.target)), varLookup = noLookup()),
               )
             },
           sGlobal = PtrState(explState),
-          mutexes = currentState.mutexes.update(edge, stepPid),
+          mutexState = currentState.mutexState.update(edge, stepPid),
         )
       states.add(currentState)
     }
     return actions to states
   }
 
-  private fun Map<String, Int>.update(edge: XcfaEdge, pid: Int): Map<String, Int> {
-    val map = this.toMutableMap()
+  private val globals = xcfa.globalVars.map { it.wrappedVar }.toSet()
+
+  /** Whether the label accesses shared state, which (unlike procedure locals) has events. */
+  private fun XcfaLabel.hasEvents() =
+    dereferences.isNotEmpty() || collectVars().any { it in globals }
+
+  // the labels are already thread-specific, but findDataRace (witness writer) peeks a frame
+  private fun noLookup() = LinkedList(listOf(mapOf<VarDecl<*>, VarDecl<*>>()))
+
+  private fun MutexState.update(edge: XcfaEdge, pid: Int): MutexState {
+    val map = mutexes.toMutableMap()
     edge.getFlatLabels().forEach {
-      if (it.isAtomicBegin) map[""] = pid
-      if (it.isAtomicEnd) map.remove("")
+      if (it is AtomicBeginLabel) map[ATOMIC_MUTEX] = mapOf(pid to 1)
+      if (it is AtomicEndLabel) map.remove(ATOMIC_MUTEX)
     }
-    return map
+    return copy(mutexes = map)
   }
 }

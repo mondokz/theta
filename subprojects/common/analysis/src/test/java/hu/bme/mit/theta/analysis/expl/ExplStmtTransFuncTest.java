@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -19,20 +19,17 @@ import static hu.bme.mit.theta.core.decl.Decls.Var;
 import static hu.bme.mit.theta.core.stmt.Stmts.Assign;
 import static hu.bme.mit.theta.core.stmt.Stmts.Assume;
 import static hu.bme.mit.theta.core.stmt.Stmts.Havoc;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Add;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Eq;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Int;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Leq;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Lt;
-import static hu.bme.mit.theta.core.type.inttype.IntExprs.Mul;
+import static hu.bme.mit.theta.core.type.fptype.FpExprs.NaN;
+import static hu.bme.mit.theta.core.type.inttype.IntExprs.*;
 
 import com.google.common.collect.ImmutableSet;
 import hu.bme.mit.theta.common.Utils;
-import hu.bme.mit.theta.common.container.Containers;
+import hu.bme.mit.theta.common.collection.CollectionUtil;
 import hu.bme.mit.theta.core.decl.VarDecl;
 import hu.bme.mit.theta.core.model.ImmutableValuation;
 import hu.bme.mit.theta.core.stmt.Stmt;
 import hu.bme.mit.theta.core.type.booltype.BoolExprs;
+import hu.bme.mit.theta.core.type.fptype.FpType;
 import hu.bme.mit.theta.core.type.inttype.IntType;
 import hu.bme.mit.theta.solver.Solver;
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
@@ -42,8 +39,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
-import org.junit.Assert;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 public class ExplStmtTransFuncTest {
 
@@ -59,17 +56,17 @@ public class ExplStmtTransFuncTest {
         final List<Stmt> stmts = new ArrayList<>();
         stmts.add(Havoc(x));
         stmts.add(Assign(x, Int(0)));
-        stmts.add(Assign(x, Add(x.getRef(), Int(1))));
-        stmts.add(Assign(x, Add(x.getRef(), Int(1))));
+        stmts.add(Assign(x, Inc(x.getRef())));
+        stmts.add(Assign(x, Inc(x.getRef())));
         stmts.add(Assume(Leq(x.getRef(), Int(100))));
 
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(sourceState, stmts, prec);
 
-        Assert.assertEquals(1, succStates.size());
+        Assertions.assertEquals(1, succStates.size());
         final ExplState expectedState =
                 ExplState.of(ImmutableValuation.builder().put(x, Int(2)).build());
-        Assert.assertEquals(expectedState, Utils.singleElementOf(succStates));
+        Assertions.assertEquals(expectedState, Utils.singleElementOf(succStates));
     }
 
     @Test
@@ -84,9 +81,9 @@ public class ExplStmtTransFuncTest {
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(sourceState, stmts, prec);
 
-        Assert.assertEquals(1, succStates.size());
+        Assertions.assertEquals(1, succStates.size());
         final ExplState expectedState = ExplState.bottom();
-        Assert.assertEquals(expectedState, Utils.singleElementOf(succStates));
+        Assertions.assertEquals(expectedState, Utils.singleElementOf(succStates));
     }
 
     @Test
@@ -101,10 +98,10 @@ public class ExplStmtTransFuncTest {
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(sourceState, stmts, prec);
 
-        Assert.assertEquals(1, succStates.size());
+        Assertions.assertEquals(1, succStates.size());
         final ExplState expectedState =
                 ExplState.of(ImmutableValuation.builder().put(x, Int(5)).put(y, Int(5)).build());
-        Assert.assertEquals(expectedState, Utils.singleElementOf(succStates));
+        Assertions.assertEquals(expectedState, Utils.singleElementOf(succStates));
     }
 
     @Test
@@ -119,10 +116,33 @@ public class ExplStmtTransFuncTest {
         final Collection<? extends ExplState> succStates =
                 transFunc.getSuccStates(sourceState, stmts, prec);
 
-        Assert.assertEquals(1, succStates.size());
+        Assertions.assertEquals(1, succStates.size());
         final ExplState expectedState =
                 ExplState.of(ImmutableValuation.builder().put(x, Int(5)).put(y, Int(5)).build());
-        Assert.assertEquals(expectedState, Utils.singleElementOf(succStates));
+        Assertions.assertEquals(expectedState, Utils.singleElementOf(succStates));
+    }
+
+    @Test
+    public void testFpNan() {
+        final VarDecl<FpType> f = Var("f", FpType.of(8, 24));
+        final ExplStmtTransFunc transFunc = ExplStmtTransFunc.create(solver, 0);
+        final ExplState sourceState =
+                ExplState.of(ImmutableValuation.builder().put(f, NaN(f.getType())).build());
+        final ExplPrec prec = ExplPrec.of(ImmutableSet.of(f, y));
+        final List<Stmt> stmts = new ArrayList<>();
+        stmts.add(Havoc(y));
+        stmts.add(Assume(BoolExprs.And(Gt(y.getRef(), Int(5)), Lt(y.getRef(), Int(7)))));
+
+        final Collection<? extends ExplState> succStates =
+                transFunc.getSuccStates(sourceState, stmts, prec);
+
+        final ExplState expectedState =
+                ExplState.of(
+                        ImmutableValuation.builder()
+                                .put(f, NaN(f.getType()))
+                                .put(y, Int(6))
+                                .build());
+        Assertions.assertEquals(List.of(expectedState), List.copyOf(succStates));
     }
 
     @Test
@@ -132,7 +152,7 @@ public class ExplStmtTransFuncTest {
         final List<Stmt> stmts = new ArrayList<>();
         stmts.add(Assume(BoolExprs.And(Leq(Int(0), x.getRef()), Leq(x.getRef(), Int(2)))));
 
-        final Map<Integer, Integer> solverCallsToExpectedStates = Containers.createMap();
+        final Map<Integer, Integer> solverCallsToExpectedStates = CollectionUtil.createMap();
         solverCallsToExpectedStates.put(1, 1);
         solverCallsToExpectedStates.put(2, 1);
         solverCallsToExpectedStates.put(3, 3);
@@ -144,7 +164,7 @@ public class ExplStmtTransFuncTest {
             final Collection<? extends ExplState> succStates =
                     transFunc.getSuccStates(sourceState, stmts, prec);
 
-            Assert.assertEquals(entry.getValue().intValue(), succStates.size());
+            Assertions.assertEquals(entry.getValue().intValue(), succStates.size());
         }
     }
 }

@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,70 +15,82 @@
  */
 package hu.bme.mit.theta.xcfa.cli.checkers
 
+import hu.bme.mit.theta.analysis.Trace
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker
-import hu.bme.mit.theta.analysis.algorithm.bounded.createAbstract
-import hu.bme.mit.theta.analysis.algorithm.bounded.createReversed
-import hu.bme.mit.theta.analysis.algorithm.mdd.MddCex
+import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.MonolithicExprPass
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.L2SMEPass
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.PredicateAbstractionMEPass
+import hu.bme.mit.theta.analysis.algorithm.bounded.pipeline.passes.ReverseMEPass
 import hu.bme.mit.theta.analysis.algorithm.mdd.MddChecker
-import hu.bme.mit.theta.analysis.algorithm.mdd.MddProof
-import hu.bme.mit.theta.analysis.algorithm.mdd.varordering.orderVarsFromRandomStartingPoints
-import hu.bme.mit.theta.analysis.expr.ExprAction
+import hu.bme.mit.theta.analysis.algorithm.mdd.node.expression.MddApproximation
+import hu.bme.mit.theta.analysis.algorithm.mdd.result.MddProof
+import hu.bme.mit.theta.analysis.expl.ExplState
+import hu.bme.mit.theta.analysis.expr.refinement.createFwBinItpCheckerFactory
+import hu.bme.mit.theta.analysis.ptr.PtrState
+import hu.bme.mit.theta.analysis.unit.UnitPrec
 import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.frontend.ParseContext
-import hu.bme.mit.theta.graphsolver.patterns.constraints.MCM
 import hu.bme.mit.theta.solver.SolverFactory
 import hu.bme.mit.theta.solver.SolverPool
-import hu.bme.mit.theta.xcfa.analysis.*
-import hu.bme.mit.theta.xcfa.cli.params.*
+import hu.bme.mit.theta.xcfa.ErrorDetection
+import hu.bme.mit.theta.xcfa.analysis.XcfaAction
+import hu.bme.mit.theta.xcfa.analysis.XcfaState
+import hu.bme.mit.theta.xcfa.analysis.monolithic.XcfaPipelineChecker
+import hu.bme.mit.theta.xcfa.analysis.proof.LocationInvariants
+import hu.bme.mit.theta.xcfa.cli.params.MddConfig
+import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 import hu.bme.mit.theta.xcfa.cli.utils.getSolver
-import hu.bme.mit.theta.xcfa.getFlatLabels
 import hu.bme.mit.theta.xcfa.model.XCFA
 
 fun getMddChecker(
   xcfa: XCFA,
-  mcm: MCM,
   parseContext: ParseContext,
   config: XcfaConfig<*, *>,
   logger: Logger,
-): SafetyChecker<MddProof, MddCex, Void> {
+): SafetyChecker<LocationInvariants, Trace<XcfaState<PtrState<ExplState>>, XcfaAction>, UnitPrec> {
   val mddConfig = config.backendConfig.specConfig as MddConfig
 
   val refinementSolverFactory: SolverFactory = getSolver(mddConfig.solver, mddConfig.validateSolver)
 
-  val monolithicExpr =
-    xcfa
-      .toMonolithicExpr(parseContext, initValues = true)
-      .let { if (mddConfig.reversed) it.createReversed() else it }
-      .let {
-        if (mddConfig.cegar) it.createAbstract(mddConfig.initPrec.predPrec(xcfa).p.innerPrec)
-        else it
-      }
-
-  val initRel = monolithicExpr.initExpr
-  val initIndexing = monolithicExpr.initOffsetIndex
-  val transRel =
-    object : ExprAction {
-      override fun toExpr() = monolithicExpr.transExpr
-
-      override fun nextIndexing() = monolithicExpr.transOffsetIndex
-    }
-  val safetyProperty = monolithicExpr.propExpr
-  val stmts =
-    xcfa.procedures
-      .flatMap { it.edges.flatMap { xcfaEdge -> xcfaEdge.getFlatLabels().map { it.toStmt() } } }
-      .toSet()
-  val variableOrder = orderVarsFromRandomStartingPoints(monolithicExpr.vars, stmts, 20)
   val solverPool = SolverPool(refinementSolverFactory)
-  val iterationStrategy = mddConfig.iterationStrategy
 
-  return MddChecker.create(
-    initRel,
-    initIndexing,
-    transRel,
-    safetyProperty,
-    variableOrder,
-    solverPool,
+  val baseChecker = { monolithicExpr: MonolithicExpr ->
+    MddChecker(
+      monolithicExpr,
+      solverPool,
+      logger,
+      iterationStrategy = mddConfig.iterationStrategy,
+      lookAheadStrategy = mddConfig.lookAheadStrategy,
+      proofStrategy = mddConfig.proofStrategy,
+      traceTimeout = mddConfig.traceTimeout,
+      solverMeasurements = mddConfig.solverMeasurements,
+      traceSearch = mddConfig.traceSearch,
+      approximation = MddApproximation.of(mddConfig.edgeCapStrategy, mddConfig.edgeLimit),
+      symbolicValues = mddConfig.symbolicValues,
+      qeSolverPool = SolverPool(getSolver(mddConfig.qeSolver, false)),
+    )
+  }
+  val passes = mutableListOf<MonolithicExprPass<MddProof>>()
+
+  if (config.inputConfig.property.verifiedProperty == ErrorDetection.TERMINATION) {
+    passes.add(L2SMEPass())
+  }
+  if (mddConfig.cegar) {
+    passes.add(PredicateAbstractionMEPass(createFwBinItpCheckerFactory(refinementSolverFactory)))
+  }
+  if (mddConfig.reversed) {
+    passes.add(ReverseMEPass())
+  }
+
+  return XcfaPipelineChecker(
+    xcfa,
+    config.inputConfig.property,
+    parseContext,
+    baseChecker,
+    passes,
     logger,
-    iterationStrategy,
+    config.outputConfig.acceptUnreliableSafe,
+    !mddConfig.symbolicValues,
   )
 }

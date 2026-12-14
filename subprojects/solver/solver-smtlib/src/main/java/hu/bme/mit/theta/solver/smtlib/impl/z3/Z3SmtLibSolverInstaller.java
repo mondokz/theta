@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -210,11 +210,7 @@ public class Z3SmtLibSolverInstaller extends SmtLibSolverInstaller.Default {
         logger.write(Logger.Level.MAINSTEP, "Starting download (%s)...\n", downloadUrl.toString());
         try (final var inputStream = downloadUrl.toURL().openStream()) {
             Compress.extract(inputStream, installDir, Compress.CompressionType.ZIP);
-            installDir
-                    .resolve("bin")
-                    .resolve(getSolverBinaryName())
-                    .toFile()
-                    .setExecutable(true, true);
+            makeExecutable(installDir.resolve("bin").resolve(getSolverBinaryName()));
         } catch (IOException e) {
             throw new SmtLibSolverInstallerException(e);
         }
@@ -258,12 +254,12 @@ public class Z3SmtLibSolverInstaller extends SmtLibSolverInstaller.Default {
     @Override
     public List<String> getSupportedVersions() {
         return Arrays.asList(
-                "c", "4.15.2", "4.15.1", "4.15.0", "4.14.1", "4.14.0", "4.13.4", "4.13.3", "4.13.2",
-                "4.13.0", "4.12.6", "4.12.5", "4.12.4", "4.12.3", "4.12.2", "4.12.1", "4.12.0",
-                "4.11.2", "4.11.0", "4.10.2", "4.10.1", "4.10.0", "4.9.1", "4.9.0", "4.8.17",
-                "4.8.16", "4.8.15", "4.8.14", "4.8.13", "4.8.12", "4.8.11", "4.8.10", "4.8.9",
-                "4.8.8", "4.8.7", "4.8.6", "4.8.5", "4.8.4", "4.8.3", "4.8.2", "4.8.1", "4.7.1",
-                "4.6.0", "4.5.0", "4.4.1", "4.4.0", "4.3.2");
+                "4.15.3", "4.15.2", "4.15.1", "4.15.0", "4.14.1", "4.14.0", "4.13.4", "4.13.3",
+                "4.13.2", "4.13.0", "4.12.6", "4.12.5", "4.12.4", "4.12.3", "4.12.2", "4.12.1",
+                "4.12.0", "4.11.2", "4.11.0", "4.10.2", "4.10.1", "4.10.0", "4.9.1", "4.9.0",
+                "4.8.17", "4.8.16", "4.8.15", "4.8.14", "4.8.13", "4.8.12", "4.8.11", "4.8.10",
+                "4.8.9", "4.8.8", "4.8.7", "4.8.6", "4.8.5", "4.8.4", "4.8.3", "4.8.2", "4.8.1",
+                "4.7.1", "4.6.0", "4.5.0", "4.4.1", "4.4.0", "4.3.2");
     }
 
     private String getSolverBinaryName() {
@@ -273,7 +269,7 @@ public class Z3SmtLibSolverInstaller extends SmtLibSolverInstaller.Default {
             case LINUX:
                 return "z3";
             case MAC:
-                return "z3.dmg";
+                return "z3";
             default:
                 throw new AssertionError();
         }

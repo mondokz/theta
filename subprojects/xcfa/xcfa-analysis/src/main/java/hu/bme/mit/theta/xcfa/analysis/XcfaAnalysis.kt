@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ package hu.bme.mit.theta.xcfa.analysis
 import hu.bme.mit.theta.analysis.*
 import hu.bme.mit.theta.analysis.algorithm.arg.ArgBuilder
 import hu.bme.mit.theta.analysis.algorithm.arg.ArgNode
+import hu.bme.mit.theta.analysis.algorithm.bounded.BoundedLtsChecker
 import hu.bme.mit.theta.analysis.algorithm.cegar.ArgAbstractor
 import hu.bme.mit.theta.analysis.algorithm.cegar.abstractor.StopCriterion
 import hu.bme.mit.theta.analysis.expl.ExplInitFunc
@@ -29,10 +30,16 @@ import hu.bme.mit.theta.analysis.expr.ExprState
 import hu.bme.mit.theta.analysis.expr.StmtAction
 import hu.bme.mit.theta.analysis.pred.*
 import hu.bme.mit.theta.analysis.pred.PredAbstractors.PredAbstractor
-import hu.bme.mit.theta.analysis.ptr.PtrPrec
-import hu.bme.mit.theta.analysis.ptr.PtrState
-import hu.bme.mit.theta.analysis.ptr.getPtrInitFunc
-import hu.bme.mit.theta.analysis.ptr.getPtrTransFunc
+import hu.bme.mit.theta.analysis.prod2.Prod2InitFunc
+import hu.bme.mit.theta.analysis.prod2.Prod2Prec
+import hu.bme.mit.theta.analysis.prod2.Prod2State
+import hu.bme.mit.theta.analysis.prod2.prod2explpred.Prod2ExplPredAbstractors
+import hu.bme.mit.theta.analysis.prod2.prod2explpred.Prod2ExplPredDedicatedTransFunc
+import hu.bme.mit.theta.analysis.prod2.prod2explpred.Prod2ExplPredStmtTransFunc
+import hu.bme.mit.theta.analysis.ptr.*
+import hu.bme.mit.theta.analysis.unit.UnitAnalysis
+import hu.bme.mit.theta.analysis.unit.UnitPrec
+import hu.bme.mit.theta.analysis.unit.UnitState
 import hu.bme.mit.theta.analysis.waitlist.Waitlist
 import hu.bme.mit.theta.common.Try
 import hu.bme.mit.theta.common.logging.Logger
@@ -41,28 +48,32 @@ import hu.bme.mit.theta.core.decl.VarDecl
 import hu.bme.mit.theta.core.stmt.Stmts
 import hu.bme.mit.theta.core.type.booltype.BoolExprs.True
 import hu.bme.mit.theta.core.utils.TypeUtils
+import hu.bme.mit.theta.frontend.ParseContext
 import hu.bme.mit.theta.solver.Solver
+import hu.bme.mit.theta.xcfa.ErrorDetection
 import hu.bme.mit.theta.xcfa.analysis.XcfaProcessState.Companion.createLookup
-import hu.bme.mit.theta.xcfa.analysis.coi.ConeOfInfluence
-import hu.bme.mit.theta.xcfa.getFlatLabels
-import hu.bme.mit.theta.xcfa.getGlobalVarsWithNeededMutexes
-import hu.bme.mit.theta.xcfa.isWritten
+import hu.bme.mit.theta.xcfa.analysis.coi.XcfaCoi
 import hu.bme.mit.theta.xcfa.model.*
 import hu.bme.mit.theta.xcfa.passes.changeVars
+import hu.bme.mit.theta.xcfa.utils.getFlatLabels
 import java.util.*
-import java.util.function.Predicate
+import kotlin.random.Random
 
 open class XcfaAnalysis<S : ExprState, P : Prec>(
   private val corePartialOrd: PartialOrd<XcfaState<PtrState<S>>>,
   private val coreInitFunc: InitFunc<XcfaState<PtrState<S>>, XcfaPrec<P>>,
   private var coreTransFunc: TransFunc<XcfaState<PtrState<S>>, XcfaAction, XcfaPrec<P>>,
+  coneOfInfluence: XcfaCoi? = null,
 ) : Analysis<XcfaState<PtrState<S>>, XcfaAction, XcfaPrec<P>> {
 
   init {
-    ConeOfInfluence.coreTransFunc =
-      transFunc as TransFunc<XcfaState<out PtrState<out ExprState>>, XcfaAction, XcfaPrec<out Prec>>
-    coreTransFunc =
-      ConeOfInfluence.transFunc as TransFunc<XcfaState<PtrState<S>>, XcfaAction, XcfaPrec<P>>
+    if (coneOfInfluence != null) {
+      coneOfInfluence.coreTransFunc =
+        transFunc
+          as TransFunc<XcfaState<out PtrState<out ExprState>>, XcfaAction, XcfaPrec<out Prec>>
+      coreTransFunc =
+        coneOfInfluence.transFunc as TransFunc<XcfaState<PtrState<S>>, XcfaAction, XcfaPrec<P>>
+    }
   }
 
   override fun getPartialOrd(): PartialOrd<XcfaState<PtrState<S>>> = corePartialOrd
@@ -73,13 +84,17 @@ open class XcfaAnalysis<S : ExprState, P : Prec>(
     coreTransFunc
 }
 
-/// Common
-private var tempCnt: Int = 0
+private val tmpVarCache = mutableMapOf<Pair<VarDecl<*>, Int>, VarDecl<*>>()
 
-fun getCoreXcfaLts() =
+private fun getTmpVar(originalVar: VarDecl<*>, tmpCnt: Int) =
+  tmpVarCache.getOrPut(originalVar to tmpCnt) {
+    Var("tmp${tmpCnt}_" + originalVar.name, originalVar.type)
+  }
+
+fun getCoreXcfaLts(random: Random) =
   LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction> { s ->
     s.processes
-      .map { proc ->
+      .flatMap { proc ->
         if (proc.value.locs.peek().final) {
           listOf(
             XcfaAction(
@@ -112,6 +127,7 @@ fun getCoreXcfaLts() =
             )
           )
         } else {
+          var invokeParameterCount = proc.value.invokeParameterCounter
           proc.value.locs.peek().outgoingEdges.map { edge ->
             val newLabel = edge.label.changeVars(proc.value.varLookup.peek())
             val flatLabels = newLabel.getFlatLabels()
@@ -119,7 +135,7 @@ fun getCoreXcfaLts() =
               val newNewLabel =
                 SequenceLabel(
                   flatLabels.map { label ->
-                    if (label is InvokeLabel) {
+                    if (label is InvokeLabel && !label.isLibraryFunction) {
                       val procedure =
                         s.xcfa?.procedures?.find { proc -> proc.name == label.name }
                           ?: error("No such method ${label.name}.")
@@ -131,8 +147,7 @@ fun getCoreXcfaLts() =
                               .filter { it.value.second != ParamDirection.OUT }
                               .map { iVal ->
                                 val originalVar = iVal.value.first
-                                val tempVar =
-                                  Var("tmp${tempCnt++}_" + originalVar.name, originalVar.type)
+                                val tempVar = getTmpVar(originalVar, invokeParameterCount++)
                                 lookup[originalVar] = tempVar
                                 StmtLabel(
                                   Stmts.Assign(
@@ -158,8 +173,7 @@ fun getCoreXcfaLts() =
                               .filter { it.value.second != ParamDirection.OUT }
                               .mapNotNull { iVal ->
                                 val originalVar = iVal.value.first
-                                val tempVar =
-                                  Var("tmp${tempCnt++}_" + originalVar.name, originalVar.type)
+                                val tempVar = getTmpVar(originalVar, invokeParameterCount++)
                                 lookup[originalVar] = tempVar
                                 val trial =
                                   Try.attempt {
@@ -189,77 +203,49 @@ fun getCoreXcfaLts() =
           }
         }
       }
-      .flatten()
+      .let { actions ->
+        if (actions.any { a -> a.label.getFlatLabels().any { it is MutexTryLockLabel } }) {
+          // flatMap could go outer, but we should execute the slow flatMap only if we have
+          // a MutexTryLockLabel in the actions which is rare
+          actions.flatMap { action ->
+            action.label
+              .getFlatLabels()
+              .fold<XcfaLabel, List<List<XcfaLabel>>>(listOf(emptyList())) { combinations, label ->
+                if (label is MutexTryLockLabel) {
+                  combinations.flatMap { combination ->
+                    // we need to hard-code a successful and an unsuccessful try-lock to see the
+                    // correct return status var assignment in the trace
+                    listOf(
+                      combination + label.copy(successful = true),
+                      combination + label.copy(successful = false),
+                    )
+                  }
+                } else {
+                  combinations.map { combination -> combination + label }
+                }
+              }
+              .map { action.withLabel(SequenceLabel(it)) }
+          }
+        } else {
+          actions
+        }
+      }
+      .shuffled(random)
       .toSet()
   }
 
-fun getXcfaLts(): LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction> {
-  val lts = getCoreXcfaLts()
+fun getXcfaLts(random: Random): LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction> {
+  val lts = getCoreXcfaLts(random)
   return LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction> { s ->
-    lts.getEnabledActionsFor(s).filter { !s.apply(it).first.bottom }.toSet()
+    lts.getEnabledActionsFor(s).filter { !s.apply(it).bottom }.toSet()
   }
 }
-
-enum class ErrorDetection {
-  ERROR_LOCATION,
-  DATA_RACE,
-  OVERFLOW,
-  MEMSAFETY,
-  MEMCLEANUP,
-  NO_ERROR,
-  TERMINATION,
-}
-
-fun getXcfaErrorPredicate(
-  errorDetection: ErrorDetection
-): Predicate<XcfaState<out PtrState<out ExprState>>> =
-  when (errorDetection) {
-    ErrorDetection.MEMSAFETY,
-    ErrorDetection.MEMCLEANUP,
-    ErrorDetection.ERROR_LOCATION ->
-      Predicate<XcfaState<out PtrState<out ExprState>>> { s ->
-        s.processes.any { it.value.locs.peek().error }
-      }
-
-    ErrorDetection.DATA_RACE -> {
-      Predicate<XcfaState<out PtrState<out ExprState>>> { s ->
-        val xcfa = s.xcfa!!
-        for (process1 in s.processes) for (process2 in s.processes) if (
-          process1.key != process2.key
-        )
-          for (edge1 in process1.value.locs.peek().outgoingEdges) for (edge2 in
-            process2.value.locs.peek().outgoingEdges) {
-            val mutexes1 = s.mutexes.filterValues { it == process1.key }.keys
-            val mutexes2 = s.mutexes.filterValues { it == process2.key }.keys
-            val globalVars1 = edge1.getGlobalVarsWithNeededMutexes(xcfa, mutexes1)
-            val globalVars2 = edge2.getGlobalVarsWithNeededMutexes(xcfa, mutexes2)
-            for (v1 in globalVars1) {
-              for (v2 in globalVars2) {
-                if (
-                  v1.globalVar == v2.globalVar &&
-                    !v1.globalVar.atomic &&
-                    (v1.access.isWritten || v2.access.isWritten) &&
-                    (v1.mutexes intersect v2.mutexes).isEmpty()
-                )
-                  return@Predicate true
-              }
-            }
-          }
-        false
-      }
-    }
-
-    ErrorDetection.NO_ERROR,
-    ErrorDetection.OVERFLOW -> Predicate<XcfaState<out PtrState<out ExprState>>> { false }
-
-    ErrorDetection.TERMINATION -> error("Termination only supports BOUNDED backend right now.")
-  }
 
 fun <S : ExprState> getPartialOrder(partialOrd: PartialOrd<PtrState<S>>) =
   PartialOrd<XcfaState<PtrState<S>>> { s1, s2 ->
     s1.processes == s2.processes &&
       s1.bottom == s2.bottom &&
-      s1.mutexes == s2.mutexes &&
+      s1.mutexState == s2.mutexState &&
       partialOrd.isLeq(s1.sGlobal, s2.sGlobal)
   }
 
@@ -273,19 +259,18 @@ private fun <S : ExprState> stackIsLeq(s1: XcfaState<PtrState<S>>, s2: XcfaState
 
 fun <S : ExprState> getStackPartialOrder(partialOrd: PartialOrd<PtrState<S>>) =
   PartialOrd<XcfaState<PtrState<S>>> { s1, s2 ->
-    s1.processes.size == s2.processes.size &&
+    s1.processes.keys == s2.processes.keys &&
       stackIsLeq(s1, s2) &&
       s1.bottom == s2.bottom &&
-      s1.mutexes == s2.mutexes &&
+      s1.mutexState == s2.mutexState &&
       partialOrd.isLeq(s1.withGeneralizedVars(), s2.withGeneralizedVars())
   }
 
 private fun <S : XcfaState<out PtrState<out ExprState>>, P : XcfaPrec<out Prec>> getXcfaArgBuilder(
   analysis: Analysis<S, XcfaAction, P>,
   lts: LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction>,
-  errorDetection: ErrorDetection,
-): ArgBuilder<S, XcfaAction, P> =
-  ArgBuilder.create(lts, analysis, getXcfaErrorPredicate(errorDetection))
+  errorDetector: XcfaErrorDetector,
+): ArgBuilder<S, XcfaAction, P> = ArgBuilder.create(lts, analysis, errorDetector)
 
 fun <S : XcfaState<out PtrState<out ExprState>>, P : XcfaPrec<out Prec>> getXcfaAbstractor(
   analysis: Analysis<S, XcfaAction, P>,
@@ -293,9 +278,9 @@ fun <S : XcfaState<out PtrState<out ExprState>>, P : XcfaPrec<out Prec>> getXcfa
   stopCriterion: StopCriterion<*, *>,
   logger: Logger,
   lts: LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction>,
-  errorDetection: ErrorDetection,
+  errorDetector: XcfaErrorDetector,
 ): ArgAbstractor<out XcfaState<out PtrState<out ExprState>>, XcfaAction, out XcfaPrec<out Prec>> =
-  XcfaArgAbstractor.builder(getXcfaArgBuilder(analysis, lts, errorDetection))
+  XcfaArgAbstractor.builder(getXcfaArgBuilder(analysis, lts, errorDetector))
     .waitlist(waitlist as Waitlist<ArgNode<S, XcfaAction>>) // TODO: can we do this nicely?
     .stopCriterion(stopCriterion as StopCriterion<S, XcfaAction>)
     .logger(logger)
@@ -320,7 +305,7 @@ private fun getExplXcfaInitFunc(
           XcfaProcessState(
             initLocStack,
             prefix = "T$i",
-            varLookup = LinkedList(listOf(createLookup(it.first, "T$i", ""))),
+            varLookup = LinkedList(listOf(it.first.createLookup("T$i"))),
           ),
         )
       }
@@ -343,11 +328,11 @@ private fun getExplXcfaTransFunc(
     (ExplStmtTransFunc.create(solver, maxEnum) as TransFunc<ExplState, ExprAction, ExplPrec>)
       .getPtrTransFunc(isHavoc)
   return { s, a, p ->
-    val (newSt, newAct) = s.apply(a)
+    val newSt = s.apply(a)
     explTransFunc
       .getSuccStates(
         newSt.sGlobal,
-        newAct,
+        a,
         p.p.addVars(
           listOf(s.processes.map { it.value.varLookup }.flatten(), listOf(getTempLookup(a.label)))
             .flatten()
@@ -363,11 +348,13 @@ class ExplXcfaAnalysis(
   maxEnum: Int,
   partialOrd: PartialOrd<XcfaState<PtrState<ExplState>>>,
   isHavoc: Boolean,
+  coi: XcfaCoi? = null,
 ) :
   XcfaAnalysis<ExplState, PtrPrec<ExplPrec>>(
     corePartialOrd = partialOrd,
     coreInitFunc = getExplXcfaInitFunc(xcfa, solver),
     coreTransFunc = getExplXcfaTransFunc(solver, maxEnum, isHavoc),
+    coneOfInfluence = coi,
   )
 
 /// PRED
@@ -386,7 +373,7 @@ private fun getPredXcfaInitFunc(
           XcfaProcessState(
             initLocStack,
             prefix = "T$i",
-            varLookup = LinkedList(listOf(createLookup(it.first, "T$i", ""))),
+            varLookup = LinkedList(listOf(it.first.createLookup("T$i"))),
           ),
         )
       }
@@ -408,11 +395,11 @@ private fun getPredXcfaTransFunc(
     (PredTransFunc.create<StmtAction>(predAbstractor) as TransFunc<PredState, ExprAction, PredPrec>)
       .getPtrTransFunc(isHavoc)
   return { s, a, p ->
-    val (newSt, newAct) = s.apply(a)
+    val newSt = s.apply(a)
     predTransFunc
       .getSuccStates(
         newSt.sGlobal,
-        newAct,
+        a,
         p.p.addVars(s.processes.map { it.value.foldVarLookup() + getTempLookup(a.label) }),
       )
       .map { newSt.withState(it) }
@@ -425,9 +412,205 @@ class PredXcfaAnalysis(
   predAbstractor: PredAbstractor,
   partialOrd: PartialOrd<XcfaState<PtrState<PredState>>>,
   isHavoc: Boolean,
+  coi: XcfaCoi? = null,
 ) :
   XcfaAnalysis<PredState, PtrPrec<PredPrec>>(
     corePartialOrd = partialOrd,
     coreInitFunc = getPredXcfaInitFunc(xcfa, predAbstractor),
     coreTransFunc = getPredXcfaTransFunc(predAbstractor, isHavoc),
+    coneOfInfluence = coi,
   )
+
+/// EXPL_PRED_COMBINED
+
+private fun getExplPredCombinedXcfaInitFunc(
+  xcfa: XCFA,
+  solver: Solver,
+): (XcfaPrec<PtrPrec<Prod2Prec<ExplPrec, PredPrec>>>) -> List<
+    XcfaState<PtrState<Prod2State<ExplState, PredState>>>
+  > {
+  val processInitState =
+    xcfa.initProcedures
+      .mapIndexed { i, it ->
+        val initLocStack: LinkedList<XcfaLocation> = LinkedList()
+        initLocStack.add(it.first.initLoc)
+        Pair(
+          i,
+          XcfaProcessState(
+            initLocStack,
+            prefix = "T$i",
+            varLookup = LinkedList(listOf(it.first.createLookup("T$i"))),
+          ),
+        )
+      }
+      .toMap()
+  return { p ->
+    Prod2InitFunc.create(
+        ExplInitFunc.create(solver, True()),
+        PredInitFunc.create(PredAbstractors.cartesianAbstractor(solver), True()),
+      )
+      .getPtrInitFunc()
+      .getInitStates(p.p)
+      .map { XcfaState(xcfa, processInitState, it) }
+  }
+}
+
+fun getExplPredStmtXcfaTransFunc(
+  solver: Solver,
+  isHavoc: Boolean,
+): (
+  XcfaState<PtrState<Prod2State<ExplState, PredState>>>,
+  XcfaAction,
+  XcfaPrec<PtrPrec<Prod2Prec<ExplPrec, PredPrec>>>,
+) -> List<XcfaState<PtrState<Prod2State<ExplState, PredState>>>> {
+  val combinedTransFunc =
+    (Prod2ExplPredStmtTransFunc.create<StmtAction>(solver)
+        as TransFunc<Prod2State<ExplState, PredState>, ExprAction, Prod2Prec<ExplPrec, PredPrec>>)
+      .getPtrTransFunc(isHavoc)
+  return { s, a, p ->
+    val newSt = s.apply(a)
+    combinedTransFunc
+      .getSuccStates(
+        newSt.sGlobal,
+        a,
+        p.p.addVars(s.processes.map { it.value.foldVarLookup() + getTempLookup(a.label) }),
+      )
+      .map { newSt.withState(it) }
+  }
+}
+
+fun getExplPredSplitXcfaTransFunc(
+  prod2ExplPredAbstractor: Prod2ExplPredAbstractors.Prod2ExplPredAbstractor,
+  isHavoc: Boolean,
+): (
+  XcfaState<PtrState<Prod2State<ExplState, PredState>>>,
+  XcfaAction,
+  XcfaPrec<PtrPrec<Prod2Prec<ExplPrec, PredPrec>>>,
+) -> List<XcfaState<PtrState<Prod2State<ExplState, PredState>>>> {
+  val combinedTransFunc =
+    (Prod2ExplPredDedicatedTransFunc.create<StmtAction>(prod2ExplPredAbstractor)
+        as TransFunc<Prod2State<ExplState, PredState>, ExprAction, Prod2Prec<ExplPrec, PredPrec>>)
+      .getPtrTransFunc(isHavoc)
+  return { s, a, p ->
+    val newSt = s.apply(a)
+    combinedTransFunc
+      .getSuccStates(
+        newSt.sGlobal,
+        a,
+        p.p.addVars(s.processes.map { it.value.foldVarLookup() + getTempLookup(a.label) }),
+      )
+      .map { newSt.withState(it) }
+  }
+}
+
+class ExplPredCombinedXcfaAnalysis(
+  xcfa: XCFA,
+  solver: Solver,
+  prod2ExplPredTransFunc:
+    (
+      XcfaState<PtrState<Prod2State<ExplState, PredState>>>,
+      XcfaAction,
+      XcfaPrec<PtrPrec<Prod2Prec<ExplPrec, PredPrec>>>,
+    ) -> List<XcfaState<PtrState<Prod2State<ExplState, PredState>>>>,
+  partialOrd: PartialOrd<XcfaState<PtrState<Prod2State<ExplState, PredState>>>>,
+  isHavoc: Boolean,
+  coi: XcfaCoi? = null,
+) :
+  XcfaAnalysis<Prod2State<ExplState, PredState>, PtrPrec<Prod2Prec<ExplPrec, PredPrec>>>(
+    corePartialOrd = partialOrd,
+    coreInitFunc = getExplPredCombinedXcfaInitFunc(xcfa, solver),
+    coreTransFunc = prod2ExplPredTransFunc,
+    coneOfInfluence = coi,
+  )
+
+private fun getUnitXcfaPartialOrd(xcfa: XCFA): PartialOrd<XcfaState<PtrState<UnitState>>> {
+  val ptrPartialOrd = UnitAnalysis.getInstance().partialOrd.getPtrPartialOrd()
+  return if (xcfa.isInlined) {
+    getPartialOrder(ptrPartialOrd)
+  } else {
+    getStackPartialOrder(ptrPartialOrd)
+  }
+}
+
+private fun getUnitXcfaInitFunc(
+  xcfa: XCFA
+): (XcfaPrec<PtrPrec<UnitPrec>>) -> List<XcfaState<PtrState<UnitState>>> {
+  val processInitState =
+    xcfa.initProcedures
+      .mapIndexed { i, it ->
+        val initLocStack: LinkedList<XcfaLocation> = LinkedList()
+        initLocStack.add(it.first.initLoc)
+        Pair(
+          i,
+          XcfaProcessState(
+            initLocStack,
+            prefix = "T$i",
+            varLookup = LinkedList(listOf(it.first.createLookup("T$i", ""))),
+          ),
+        )
+      }
+      .toMap()
+  return { p ->
+    InitFunc<UnitState, UnitPrec> { _ -> listOf(UnitState.getInstance()) }
+      .getPtrInitFunc()
+      .getInitStates(p.p)
+      .map { XcfaState(xcfa, processInitState, it) }
+  }
+}
+
+private fun getUnitXcfaTransFunc(
+  isHavoc: Boolean
+): (XcfaState<PtrState<UnitState>>, XcfaAction, XcfaPrec<PtrPrec<UnitPrec>>) -> List<
+    XcfaState<PtrState<UnitState>>
+  > {
+  val unitTransFunc =
+    TransFunc<UnitState, ExprAction, UnitPrec> { s, _, _ -> listOf(s) }.getPtrTransFunc(isHavoc)
+  return { s, a, p ->
+    val newSt = s.apply(a)
+    unitTransFunc.getSuccStates(s.sGlobal, a, p.p).map { newSt.withState(it) }
+  }
+}
+
+class UnitXcfaAnalysis(xcfa: XCFA, isHavoc: Boolean) :
+  XcfaAnalysis<UnitState, PtrPrec<UnitPrec>>(
+    corePartialOrd = getUnitXcfaPartialOrd(xcfa),
+    coreInitFunc = getUnitXcfaInitFunc(xcfa),
+    coreTransFunc = getUnitXcfaTransFunc(isHavoc),
+  )
+
+fun getBoundedXcfaChecker(
+  xcfa: XCFA,
+  errorDetection: ErrorDetection,
+  bound: Int,
+  solver: Solver,
+  isHavoc: Boolean = false,
+): BoundedLtsChecker<XcfaState<PtrState<UnitState>>, XcfaAction, XcfaPrec<PtrPrec<UnitPrec>>> {
+  val lts = getXcfaLts(Random(-1))
+  return getBoundedXcfaChecker(xcfa, lts, errorDetection, bound, solver, isHavoc)
+}
+
+fun getBoundedXcfaChecker(
+  xcfa: XCFA,
+  lts: LTS<XcfaState<out PtrState<out ExprState>>, XcfaAction>,
+  errorDetection: ErrorDetection,
+  bound: Int,
+  solver: Solver,
+  isHavoc: Boolean = false,
+  parseContext: ParseContext = ParseContext(),
+): BoundedLtsChecker<XcfaState<PtrState<UnitState>>, XcfaAction, XcfaPrec<PtrPrec<UnitPrec>>> {
+  val analysis = UnitXcfaAnalysis(xcfa, isHavoc)
+  val target = getXcfaErrorDetector(errorDetection, parseContext)
+  val prec = XcfaPrec(PtrPrec(UnitPrec.getInstance()))
+  // Mirror the refiner's write-triple accumulation: the last enriched action's nextWriteTriples()
+  // already carries the full accumulated write history up to that point, so we only need the
+  // last entry to seed the next action — identical to how XcfaSingleExprTraceRefiner chains them.
+  val actionEnricher =
+    java.util.function.BiFunction<XcfaAction, List<XcfaAction>, XcfaAction> { action, path ->
+      val last = path.lastOrNull()
+      action.withLastWrites(
+        last?.nextWriteTriples() ?: emptyMap(),
+        last?.let { it.cnts.values.maxOrNull() ?: it.inCnt } ?: 0,
+      )
+    }
+  return BoundedLtsChecker(lts, analysis, target, bound, prec, solver, actionEnricher)
+}

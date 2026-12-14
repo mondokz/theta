@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -15,9 +15,12 @@
  */
 package hu.bme.mit.theta.xcfa.cli.portfolio
 
-import hu.bme.mit.theta.analysis.algorithm.SafetyResult
+import hu.bme.mit.theta.analysis.algorithm.Result
+import hu.bme.mit.theta.common.logging.Logger
 import hu.bme.mit.theta.xcfa.cli.params.Backend
 import hu.bme.mit.theta.xcfa.cli.params.BoundedConfig
+import hu.bme.mit.theta.xcfa.cli.params.SpecBackendConfig
+import hu.bme.mit.theta.xcfa.cli.params.SpecFrontendConfig
 import hu.bme.mit.theta.xcfa.cli.params.XcfaConfig
 
 abstract class Node(val name: String) {
@@ -25,20 +28,35 @@ abstract class Node(val name: String) {
   val outEdges: MutableSet<Edge> = LinkedHashSet()
   var parent: STM? = null
 
-  abstract fun execute(): Pair<Any, Any>
+  abstract fun execute(logger: Logger): Pair<Any, Any>
 
   abstract fun visualize(): String
 }
 
 class HierarchicalNode(name: String, val innerSTM: STM) : Node(name) {
 
-  override fun execute(): Pair<Any, Any> = innerSTM.execute()
+  override fun execute(logger: Logger): Pair<Any, Any> = innerSTM.execute(logger)
 
   override fun visualize(): String =
     """state $name {
 ${innerSTM.visualize()}
 }"""
       .trimIndent()
+}
+
+/**
+ * A portfolio nested in another one. Its STM is built only when the node runs, as a portfolio can
+ * nest itself (e.g., COMPLEX falls back to COMPLEX). Like [HierarchicalNode], it returns the inner
+ * config that succeeded.
+ */
+class NestedPortfolioNode(name: String, portfolio: () -> STM) : Node(name) {
+
+  val innerSTM: STM by lazy(portfolio)
+
+  override fun execute(logger: Logger): Pair<Any, Any> = innerSTM.execute(logger)
+
+  override fun visualize(): String =
+    "state ${name.replace(Regex("[:\\.-]+"), "_")}: nested portfolio"
 }
 
 fun XcfaConfig<*, *>.visualize(): String =
@@ -61,13 +79,19 @@ fun XcfaConfig<*, *>.visualize(): String =
 
 class ConfigNode(
   name: String,
-  private val config: XcfaConfig<*, *>,
-  private val check: (config: XcfaConfig<*, *>) -> SafetyResult<*, *>,
+  internal val config: XcfaConfig<*, *>,
+  private val check: (config: XcfaConfig<*, *>) -> Result<*>,
 ) : Node(name) {
 
-  override fun execute(): Pair<Any, Any> {
-    println("Current configuration: $config")
-    return Pair(config, check(config))
+  override fun execute(logger: Logger): Pair<Any, Any> {
+    logger.result("%s", "Current configuration: $name")
+    logger.benchmark("%s", "Current configuration: $config")
+    @Suppress("UNCHECKED_CAST")
+    val step =
+      (config as XcfaConfig<SpecFrontendConfig, SpecBackendConfig>).let {
+        it.copy(backendConfig = it.backendConfig.copy(portfolioStep = true))
+      }
+    return Pair(Pair(name, config), check(step))
   }
 
   override fun visualize(): String =
@@ -143,26 +167,27 @@ data class STM(val initNode: Node, val edges: Set<Edge>) {
 ${visualizeNodes()}
 
 [*] --> ${initNode.name.replace(Regex("[:\\.-]+"), "_")}
-${edges.map { it.visualize() }.reduce { a, b -> "$a\n$b" }}
+${edges.joinToString("\n") { it.visualize() }}
 """
       .trimMargin()
 
-  fun execute(): Pair<Any, Any> {
+  fun execute(logger: Logger): Pair<Any, Any> {
     var currentNode: Node = initNode
     while (true) {
       try {
-        return currentNode.execute()
+        return currentNode.execute(logger)
       } catch (e: Throwable) {
-        println("Caught exception: $e")
+        logger.benchmark("%s", "Caught exception: $e")
         val edge: Edge? = currentNode.outEdges.find { it.trigger(e) }
         if (edge != null) {
-          println("Handling exception as ${edge.trigger}")
+          logger.benchmark("%s", "Handling exception as ${edge.trigger}")
           currentNode = edge.target
         } else {
-          println(
+          logger.benchmark(
+            "%s",
             "Could not handle trigger $e (Available triggers: ${
                         currentNode.outEdges.map { it.trigger }.toList()
-                    })"
+                    })",
           )
           throw e
         }
@@ -173,6 +198,6 @@ ${edges.map { it.visualize() }.reduce { a, b -> "$a\n$b" }}
 
 // fun XcfaConfig<*, CegarConfig>.visualize(inProcess: Boolean): String =
 //    """solvers: $abstractionSolver, $refinementSolver
-//    |domain: $domain, search: $search, initprec: $initPrec, por: $porLevel
+//    |domain: $domain, search: $search, initprec: $initPrec, por: $por
 //    |refinement: $refinement, pruneStrategy: $pruneStrategy
 //    |timeout: $timeoutMs ms, inProcess: $inProcess""".trimMargin()

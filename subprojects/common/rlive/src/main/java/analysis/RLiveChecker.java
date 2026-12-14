@@ -41,7 +41,6 @@ import hu.bme.mit.theta.solver.SolverFactory;
 import hu.bme.mit.theta.solver.UCSolver;
 import hu.bme.mit.theta.sts.STS;
 import hu.bme.mit.theta.sts.analysis.StsAction;
-import hu.bme.mit.theta.sts.analysis.StsToMonolithicExprKt;
 import hu.bme.mit.theta.sts.analysis.config.StsConfig;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
 
@@ -102,7 +101,7 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
                 if (cex != null) {
                     List<ExplState> states = new ArrayList<>(cex.stream().flatMap(trace -> trace.getStates().stream()).map(ExplState::of).toList());
                     states.add(0, ExplState.of(ImmutableValuation.from(Collections.emptyMap())));
-                    List<StsAction> actions = Collections.nCopies(states.size() - 1, StsAction.of(StsToMonolithicExprKt.fromMonolithicExpr(monolithicExpr)));
+                    List<StsAction> actions = Collections.nCopies(states.size() - 1, StsAction.of(new STS(monolithicExpr.getInitExpr(), monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr())));
                     return SafetyResult.unsafe(Trace.of(states, actions), result.asUnsafe().getProof());
                 }
             } else {
@@ -177,7 +176,7 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
             valuationList.add(ImmutableValuation.from(x));
         });
-        var actionList = result.asUnsafe().getCex().getActions().stream().map(x -> StsAction.of(StsToMonolithicExprKt.fromMonolithicExpr(monolithicExpr))).toList();
+        var actionList = result.asUnsafe().getCex().getActions().stream().map(x -> StsAction.of(new STS(monolithicExpr.getInitExpr(), monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr()))).toList();
         return Trace.of(valuationList, actionList);
     }
 

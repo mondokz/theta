@@ -1,5 +1,5 @@
 /*
- *  Copyright 2025 Budapest University of Technology and Economics
+ *  Copyright 2026 Budapest University of Technology and Economics
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -26,22 +26,17 @@ import hu.bme.mit.theta.core.type.booltype.BoolType
 import hu.bme.mit.theta.core.type.inttype.IntExprs
 import hu.bme.mit.theta.core.type.inttype.IntType
 import java.util.*
-import org.junit.Assert
-import org.junit.Test
-import org.junit.runner.RunWith
-import org.junit.runners.Parameterized
+import org.junit.jupiter.api.Assertions
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.MethodSource
 
-@RunWith(Parameterized::class)
-class VarCollectorStmtVisitorTest(
-  private val stmt: Stmt,
-  private val inputVars: Set<VarDecl<*>>,
-  private val expectedVars: Set<VarDecl<*>>,
-) {
+class VarCollectorStmtVisitorTest {
 
-  @Test
-  fun test() {
+  @ParameterizedTest
+  @MethodSource("data")
+  fun test(stmt: Stmt, inputVars: Set<VarDecl<*>>, expectedVars: Set<VarDecl<*>>) {
     val vars = VarCollectorStmtVisitor.visitAll(listOf(stmt), inputVars)
-    Assert.assertEquals(expectedVars, vars)
+    Assertions.assertEquals(expectedVars, vars)
   }
 
   companion object {
@@ -51,7 +46,6 @@ class VarCollectorStmtVisitorTest(
     private val VC: VarDecl<IntType?> = Decls.Var("d", IntExprs.Int())
 
     @JvmStatic
-    @Parameterized.Parameters
     fun data(): Collection<Array<Any>> {
       return listOf(
         arrayOf(Stmts.Skip(), emptySet<VarDecl<*>>(), emptySet<VarDecl<*>>()),
@@ -60,7 +54,7 @@ class VarCollectorStmtVisitorTest(
         arrayOf(Stmts.Havoc(VA), setOf(VA), setOf(VA)),
         arrayOf(Stmts.Havoc(VB), setOf(VA), setOf(VA, VB)),
         arrayOf(Stmts.Assign(VB, IntExprs.Int(0)), setOf(VB), setOf(VB)),
-        arrayOf(Stmts.Assign(VB, IntExprs.Add(VB.ref, IntExprs.Int(1))), setOf(VB), setOf(VB)),
+        arrayOf(Stmts.Assign(VB, IntExprs.Inc(VB.ref)), setOf(VB), setOf(VB)),
         arrayOf(Stmts.Assign(VB, IntExprs.Add(VC.ref, VC.ref)), setOf(VC), setOf(VB, VC)),
         arrayOf(
           Stmts.Assume(BoolExprs.And(VA.ref, IntExprs.Eq(VB.ref, VC.ref))),
