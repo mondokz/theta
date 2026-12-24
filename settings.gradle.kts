@@ -36,6 +36,7 @@ include(
     "common/ltl",
     "common/ltl-cli",
     "common/ctl",
+    "common/rlive",
 
     "frontends/btor2-frontend",
     "frontends/c-frontend",
@@ -54,6 +55,7 @@ include(
     "sts/sts",
     "sts/sts-analysis",
     "sts/sts-cli",
+    "sts/sts-liveness-cli",
 
     "xcfa/xcfa",
     "xcfa/cat",

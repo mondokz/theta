@@ -1,0 +1,35 @@
+main process cfa {
+
+    init loc L0
+    loc L1
+    loc L2
+    loc L3
+    loc L4
+    loc L5
+    loc L6
+    loc L7
+    loc L8
+    loc L9
+    loc L10
+    final loc END
+    error loc ERR
+
+
+
+    L0 -> L1 { }
+    L0 -> L6 { }
+
+
+    L1 -> L2 { }
+    L2 -> L3 { }
+    L3 -> L4 { }
+    L4 -> L5 { }
+    L5 -> L3 { }
+
+    L6 -> L7 { }
+    L7 -> L8 { }
+    L8 -> L9 { }
+    L9 -> L10 { }
+    L10 -> L8 { }
+
+}

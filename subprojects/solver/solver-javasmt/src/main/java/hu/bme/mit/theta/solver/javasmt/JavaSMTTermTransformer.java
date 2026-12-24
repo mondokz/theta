@@ -170,7 +170,7 @@ final class JavaSMTTermTransformer {
                 exprBinaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Lt));
         addEnvFunc(
                 FunctionDeclarationKind.ADD,
-                exprBinaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Add));
+                exprMultiaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Add));
         addEnvFunc(
                 FunctionDeclarationKind.SUB,
                 exprBinaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Sub));
@@ -182,7 +182,7 @@ final class JavaSMTTermTransformer {
                 exprUnaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Neg));
         addEnvFunc(
                 FunctionDeclarationKind.MUL,
-                exprBinaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Mul));
+                exprMultiaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Mul));
         addEnvFunc(
                 FunctionDeclarationKind.DIV,
                 exprBinaryOperator(hu.bme.mit.theta.core.type.abstracttype.AbstractExprs::Div));
