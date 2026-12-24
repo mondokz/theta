@@ -125,27 +125,6 @@ get_interpolants_response_smtinterpol
     : ParOpen term* ParClose
     ;
 
-fun_definition
-    : ParOpen CMD_DefineFun function_def ParClose
-    ;
-
-const_declaration
-    : ParOpen CMD_DeclareConst identifier sort ParClose
-    | ParOpen CMD_DeclareFun identifier ParOpen ParClose sort ParClose
-    ;
-
-set_info
-    : ParOpen CMD_SetInfo attribute ParClose
-    ;
-
-assert_statement
-    : ParOpen CMD_Assert term ParClose
-    ;
-
-vmt_specification
-    : ( const_declaration | fun_definition | set_info | assert_statement )*
-    ;
-
 precision_response
     : proof_funs* (ParOpen CMD_Assert term ParClose)*
     ;
@@ -226,13 +205,6 @@ predefKeyword
     | PK_Values
     | PK_Verbosity
     | PK_Version
-    | PK_Next
-    | PK_Init
-    | PK_Trans
-    | PK_InvarProperty
-    | PK_LiveProperty
-    | PK_Invar
-    | PK_LtlProperty
     ;
 
 symbol
@@ -824,29 +796,6 @@ PK_Verbosity
     ;
 PK_Version
     : ':version'
-    ;
-
-//vmt
-PK_Next
-    : ':next'
-    ;
-PK_Init
-    : ':init'
-    ;
-PK_Trans
-    : ':trans'
-    ;
-PK_InvarProperty
-    : ':invar-property'
-    ;
-PK_LiveProperty
-    : ':live-property'
-    ;
-PK_Invar
-    : ':invar'
-    ;
-PK_LtlProperty
-    : ':ltl-property'
     ;
 
 UndefinedSymbol:

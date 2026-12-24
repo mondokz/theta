@@ -24,18 +24,28 @@ import java.util.Collections;
 /** Represents a latch (1 bit memory). */
 public class Latch extends AigerNode {
 
+    public enum InitValue {
+        FALSE,
+        TRUE,
+        UNDEF
+    }
+
     private final Collection<AigerWire> outWires;
     private AigerWire inWire;
-    private final boolean isTrueInit;
+    private final InitValue initValue;
 
-    public Latch(final int nr, final int varId, boolean isTrueInit) {
+    public Latch(final int nr, final int varId, final InitValue initValue) {
         super(String.format("LATCH%d_v%d", nr, varId));
-        this.isTrueInit = isTrueInit;
+        this.initValue = initValue;
         this.outWires = new ArrayList<>();
     }
 
+    public Latch(final int nr, final int varId, final boolean isTrueInit) {
+        this(nr, varId, isTrueInit ? InitValue.TRUE : InitValue.FALSE);
+    }
+
     public Latch(final int nr, final int varId) {
-        this(nr, varId, false);
+        this(nr, varId, InitValue.FALSE);
     }
 
     @Override
@@ -64,6 +74,10 @@ public class Latch extends AigerNode {
     }
 
     public boolean isTrueInit() {
-        return isTrueInit;
+        return initValue == InitValue.TRUE;
+    }
+
+    public InitValue getInitValue() {
+        return initValue;
     }
 }

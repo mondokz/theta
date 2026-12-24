@@ -27,10 +27,12 @@ import hu.bme.mit.theta.sts.aiger.elements.InputVar;
 import hu.bme.mit.theta.sts.aiger.elements.Latch;
 import hu.bme.mit.theta.sts.aiger.elements.OutputVar;
 import hu.bme.mit.theta.sts.aiger.elements.JusticeProperty;
+import java.io.BufferedInputStream;
 import java.io.BufferedReader;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStreamReader;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -48,8 +50,16 @@ public final class AigerParser2 {
      * @throws IOException
      */
     public static AigerSystem parse(final String fileName) throws IOException {
-        final BufferedReader br =
-                new BufferedReader(new InputStreamReader(new FileInputStream(fileName), StandardCharsets.UTF_16));
+        final BufferedInputStream bis = new BufferedInputStream(new FileInputStream(fileName));
+        bis.mark(2);
+        final int b0 = bis.read();
+        final int b1 = bis.read();
+        bis.reset();
+        final Charset charset =
+                ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF))
+                        ? StandardCharsets.UTF_16
+                        : StandardCharsets.UTF_8;
+        final BufferedReader br = new BufferedReader(new InputStreamReader(bis, charset));
 
         try {
             int nNodes;
@@ -75,10 +85,6 @@ public final class AigerParser2 {
             if (header.length > 8) nJustice = parseInt(header[8]);
             if (header.length > 9) nFairness = parseInt(header[9]);
 
-            if (nFairness > 0) {
-                throw new IllegalStateException("fairness should be 0");
-            }
-
             final AigerNode[] nodes = new AigerNode[nNodes + 1];
             nodes[0] = new FalseConst();
 
@@ -95,8 +101,22 @@ public final class AigerParser2 {
             for (int i = 0; i < nLatches; ++i) {
                 final String tokens[] = checkNotNull(br.readLine(), "Latch expected").split(" ");
                 final int varId = parseInt(tokens[0]) / 2;
-                final boolean isTrueInit = tokens.length > 2 && tokens[2].equals("1");
-                final Latch latch = new Latch(i + 1, varId, isTrueInit);
+                final Latch.InitValue initValue;
+                if (tokens.length > 2) {
+                    if (tokens[2].equals("1")) {
+                        initValue = Latch.InitValue.TRUE;
+                    } else if (tokens[2].equals("0")) {
+                        initValue = Latch.InitValue.FALSE;
+                    } else if (tokens[2].equals(tokens[0])) {
+                        initValue = Latch.InitValue.UNDEF;
+                    } else {
+                        throw new IllegalArgumentException(
+                                "Invalid latch reset value: " + tokens[2]);
+                    }
+                } else {
+                    initValue = Latch.InitValue.FALSE;
+                }
+                final Latch latch = new Latch(i + 1, varId, initValue);
                 latches.add(latch);
                 latchInputs.add(parseInt(tokens[1]));
                 nodes[varId] = latch;

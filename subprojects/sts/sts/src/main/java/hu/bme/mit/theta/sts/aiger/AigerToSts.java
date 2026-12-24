@@ -15,11 +15,13 @@
  */
 package hu.bme.mit.theta.sts.aiger;
 
+import static hu.bme.mit.theta.core.type.anytype.Exprs.Ite;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.And;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Bool;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.False;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Iff;
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Not;
-import static hu.bme.mit.theta.core.type.booltype.BoolExprs.Or;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
 
 import hu.bme.mit.theta.common.collection.CollectionUtil;
 import hu.bme.mit.theta.core.decl.Decls;
@@ -35,11 +37,13 @@ import hu.bme.mit.theta.sts.aiger.elements.AigerWire;
 import hu.bme.mit.theta.sts.aiger.elements.AndGate;
 import hu.bme.mit.theta.sts.aiger.elements.FalseConst;
 import hu.bme.mit.theta.sts.aiger.elements.InputVar;
-import hu.bme.mit.theta.sts.aiger.elements.Latch;
 import hu.bme.mit.theta.sts.aiger.elements.JusticeProperty;
+import hu.bme.mit.theta.sts.aiger.elements.Latch;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** A converter from our internal AIGER representation to STSs. */
 public final class AigerToSts {
@@ -112,22 +116,62 @@ public final class AigerToSts {
         }
 
         final JusticeProperty justice = aigerSys.getJusticeProperties().get(justiceIndex);
-        final List<Expr<BoolType>> fairnessExprs = new ArrayList<>();
+        final Set<Integer> acceptanceLiterals = new LinkedHashSet<>(justice.getFairnessConstraints());
+        if (aigerSys.getFairness() != null) {
+            acceptanceLiterals.addAll(aigerSys.getFairness());
+        }
 
-
-        for (final Integer literal : justice.getFairnessConstraints()) {
+        final List<Expr<BoolType>> acceptanceExprs = new ArrayList<>(acceptanceLiterals.size());
+        for (final Integer literal : acceptanceLiterals) {
             final int varId = literal / 2;
             final boolean negated = (literal % 2) == 1;
             final AigerNode node = aigerSys.getNodes().get(varId);
             final Expr<BoolType> expr = vars.get(node).getRef();
-            final Expr<BoolType> fairnessExpr = negated ? Not(expr) : expr ;
-            fairnessExprs.add(fairnessExpr);
+            acceptanceExprs.add(negated ? Not(expr) : expr);
         }
-        if (fairnessExprs.size() > 1 ) {
-            throw new IllegalStateException("More than one fairness expression found");
+
+        if (acceptanceExprs.isEmpty()) {
+            builder.setProp(True());
+        } else if (acceptanceExprs.size() == 1) {
+            builder.setProp(acceptanceExprs.get(0));
+        } else {
+            // Degeneralize generalized Buchi acceptance with a pure-Boolean bit counter
+            final int m = acceptanceExprs.size();
+            final int numBits = Integer.SIZE - Integer.numberOfLeadingZeros(m - 1);
+            final List<VarDecl<BoolType>> bits = new ArrayList<>(numBits);
+            for (int j = 0; j < numBits; j++) {
+                bits.add(Decls.Var("__justice_b" + j, Bool()));
+            }
+            builder.addInit(bitIndexEq(bits, 0));
+            for (int j = 0; j < numBits; j++) {
+                Expr<BoolType> nextBit = bits.get(j).getRef();
+                for (int i = m - 1; i >= 0; i--) {
+                    final int nextVal = (i + 1) % m;
+                    final boolean curOn = ((i >> j) & 1) == 1;
+                    final boolean nxtOn = ((nextVal >> j) & 1) == 1;
+                    if (curOn != nxtOn) {
+                        nextBit =
+                                Ite(
+                                        And(bitIndexEq(bits, i), acceptanceExprs.get(i)),
+                                        nxtOn ? True() : False(),
+                                        nextBit);
+                    }
+                }
+                builder.addTrans(Iff(Exprs.Prime(bits.get(j).getRef()), nextBit));
+            }
+            builder.setProp(And(bitIndexEq(bits, 0), acceptanceExprs.get(0)));
         }
-        builder.setProp(fairnessExprs.get(0));
         return builder.build();
+    }
+
+    private static Expr<BoolType> bitIndexEq(
+            final List<VarDecl<BoolType>> bits, final int value) {
+        final List<Expr<BoolType>> conjuncts = new ArrayList<>(bits.size());
+        for (int j = 0; j < bits.size(); j++) {
+            final Expr<BoolType> ref = bits.get(j).getRef();
+            conjuncts.add(((value >> j) & 1) == 1 ? ref : Not(ref));
+        }
+        return conjuncts.size() == 1 ? conjuncts.get(0) : And(conjuncts);
     }
 
     private static void transformFalseConst(
@@ -141,7 +185,11 @@ public final class AigerToSts {
             final Builder builder,
             final Map<AigerNode, VarDecl<BoolType>> vars,
             final Latch latch) {
-        builder.addInit(latch.isTrueInit() ? vars.get(latch).getRef() : Not(vars.get(latch).getRef()));
+        if (latch.getInitValue() == Latch.InitValue.TRUE) {
+            builder.addInit(vars.get(latch).getRef());
+        } else if (latch.getInitValue() == Latch.InitValue.FALSE) {
+            builder.addInit(Not(vars.get(latch).getRef()));
+        }
         final AigerWire inWire = latch.getInWire();
         final AigerNode source = inWire.getSource();
         final Expr<BoolType> lhs = Exprs.Prime(vars.get(latch).getRef());

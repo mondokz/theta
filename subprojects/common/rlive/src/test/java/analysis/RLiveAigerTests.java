@@ -42,19 +42,19 @@ import hu.bme.mit.theta.sts.aiger.utils.AigerVisualizer;
 import hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter;
 import hu.bme.mit.theta.sts.analysis.config.StsConfig;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
-import org.junit.Assume;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import java.time.Duration;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.stringtemplate.v4.ST;
 
 import java.io.File;
 import java.util.*;
 
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.Not;
-import static org.junit.Assert.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
-@RunWith(value = Parameterized.class)
 public class RLiveAigerTests {
 
     private static final Map<String, String> TEST_TO_EXPECTED_RESULT = new LinkedHashMap<String, String>() {{
@@ -65,6 +65,7 @@ public class RLiveAigerTests {
         put("cujc128fro", "unsafe");
         put("lmcs06counter0", "safe");
         put("lmcs06counter1", "unsafe");
+        put("lmcs06dme2p2", "unsafe");
         put("lmcs06dme6p1", "unsafe");
         put("lmcs06dme6p4", "unsafe");
         put("lmcs06mutex0", "safe");
@@ -271,15 +272,12 @@ public class RLiveAigerTests {
         return benchmarkStatus;
     }
 
-    @Parameterized.Parameter(0)
     public String aagFilePath;
 
-    @Parameterized.Parameter(1)
     public String expectedResult;
 
-    @Parameterized.Parameters(name = "{index}: {0} -> {1}")
     public static Collection<Object[]> aagFiles() {
-        File inputAigsDir = new File("C:\\Users\\mzalu\\Documents\\GitHub\\theta\\aags");
+        File inputAigsDir = new File("src/test/resources/aags");
         if (!inputAigsDir.exists() || !inputAigsDir.isDirectory()) {
             throw new RuntimeException("Directory not found: " + inputAigsDir.getAbsolutePath());
         }
@@ -293,9 +291,8 @@ public class RLiveAigerTests {
                 String fileName = file.getName();
                 String baseName = fileName.substring(0, fileName.lastIndexOf('.'));
 
-                var map = createBenchmarkMap();
-                if (map.containsKey(baseName)) {
-                    params.add(new Object[]{file.getAbsolutePath(), map.get(baseName)});
+                if (TEST_TO_EXPECTED_RESULT.containsKey(baseName)) {
+                    params.add(new Object[]{file.getAbsolutePath(), TEST_TO_EXPECTED_RESULT.get(baseName)});
                 }
             }
         }
@@ -303,31 +300,65 @@ public class RLiveAigerTests {
         return params;
     }
 
-    @Test
-    public void testRlivewithAiger() throws Exception {
+    public static Collection<Object[]> kFairAagFiles() {
+        File f = new File("src/test/resources/aags/cucnt3ro.aag");
+        return Collections.singletonList(new Object[]{f.getAbsolutePath(), "safe"});
+    }
+
+    @ParameterizedTest(name = "{index}: {0} -> {1}")
+    @MethodSource("aagFiles")
+    public void testRlivewithAiger(String aagFilePath, String expectedResult) throws Exception {
+        this.aagFilePath = aagFilePath;
+        this.expectedResult = expectedResult;
         System.out.println("Testing file: " + aagFilePath);
 
-        try {
-            final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
-            var monolithicExpr = new StsToMonolithicAdapter(AigerToSts.createLivenessSts(aigerSys, 0)).getMonolithicExpr();
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+            try {
+                final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
+                var monolithicExpr = new StsToMonolithicAdapter(AigerToSts.createLivenessSts(aigerSys, 0)).getMonolithicExpr();
 
-            var checker = new RLiveChecker<ExplPrec>(monolithicExpr, new TempChecker<>(), true, false, Z3LegacySolverFactory.getInstance(), new ConsoleLogger(Logger.Level.VERBOSE));
-//            var checker = new KFairChecker<ExplPrec>(sts, new TempChecker<>());
-            var result = checker.check();
-            String actualResult = result.isSafe() ? "safe" : "unsafe";
+                var checker = new RLiveChecker<ExplPrec>(monolithicExpr, new TempChecker<>(), true, true, Z3LegacySolverFactory.getInstance(), new ConsoleLogger(Logger.Level.VERBOSE));
+                var result = checker.check();
+                String actualResult = result.isSafe() ? "safe" : "unsafe";
 
-
-
-            assertEquals("input: " + new File(aagFilePath).getName(),
-                         expectedResult, actualResult);
-        } catch (IllegalStateException e) {
-            if (e.getMessage() != null && e.getMessage().contains("fairness")) {
-                System.out.println("Skipping test: " + e.getMessage());
-                org.junit.Assume.assumeTrue("Skipping test with multiple fairness expressions", false);
-            } else {
-                throw e;
+                assertEquals(expectedResult, actualResult, "input: " + new File(aagFilePath).getName());
+            } catch (IllegalStateException e) {
+                if (e.getMessage() != null && e.getMessage().contains("fairness")) {
+                    System.out.println("Skipping test: " + e.getMessage());
+                    Assumptions.assumeTrue(false, "Skipping test with multiple fairness expressions");
+                } else {
+                    throw e;
+                }
             }
-        }
+        });
+    }
+
+    @ParameterizedTest(name = "{index}: {0} -> {1}")
+    @MethodSource("kFairAagFiles")
+    public void testKFairWithAiger(String aagFilePath, String expectedResult) throws Exception {
+        this.aagFilePath = aagFilePath;
+        this.expectedResult = expectedResult;
+        System.out.println("Testing file with k-FAIR: " + aagFilePath);
+
+        Assertions.assertTimeoutPreemptively(Duration.ofSeconds(30), () -> {
+            try {
+                final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
+                var sts = AigerToSts.createLivenessSts(aigerSys, 0);
+
+                var checker = new KFairChecker<ExplPrec>(sts, new TempChecker<>(), Z3LegacySolverFactory.getInstance(), KFairChecker.Mode.K_FAIR, new ConsoleLogger(Logger.Level.VERBOSE));
+                var result = checker.check();
+                String actualResult = result.isSafe() ? "safe" : "unsafe";
+
+                assertEquals(expectedResult, actualResult, "input: " + new File(aagFilePath).getName());
+            } catch (IllegalStateException e) {
+                if (e.getMessage() != null && e.getMessage().contains("fairness")) {
+                    System.out.println("Skipping test: " + e.getMessage());
+                    Assumptions.assumeTrue(false, "Skipping test with multiple fairness expressions");
+                } else {
+                    throw e;
+                }
+            }
+        });
     }
 
 //    @Test
@@ -338,7 +369,7 @@ public class RLiveAigerTests {
             final AigerSystem aigerSys = AigerParser2.parse(aagFilePath);
             var tempSTS = AigerToSts.createLivenessSts(aigerSys, 0);
 
-            var mon = new L2SMEPass<>().forward(new MonolithicExpr(tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp())).getTransformOut();
+            var mon = new L2SMEPass<>().forward(new MonolithicExpr(tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp())).getExpressionResult();
             var sts = new STS(mon.getInitExpr(), mon.getTransExpr(), mon.getPropExpr());
 
             StsConfig<? extends State, ? extends Action, ? extends Prec> config =
@@ -350,12 +381,11 @@ public class RLiveAigerTests {
 
 
 
-            assertEquals("input: " + new File(aagFilePath).getName(),
-                    expectedResult, actualResult);
+            assertEquals(expectedResult, actualResult, "input: " + new File(aagFilePath).getName());
         } catch (IllegalStateException e) {
             if (e.getMessage() != null && e.getMessage().contains("fairness")) {
                 System.out.println("Skipping test: " + e.getMessage());
-                org.junit.Assume.assumeTrue("Skipping test with multiple fairness expressions", false);
+                Assumptions.assumeTrue(false, "Skipping test with multiple fairness expressions");
             } else {
                 throw e;
             }
@@ -375,7 +405,7 @@ public class RLiveAigerTests {
             }
             var mon = new L2SMEPass<>().forward(new MonolithicExpr(
                     tempSTS.getInit(),tempSTS.getTrans(), tempSTS.getProp(), indexingBuilder.build()
-            )).getTransformOut();
+            )).getExpressionResult();
 
 
             var solver = Z3LegacySolverFactory.getInstance().createSolver();
@@ -396,12 +426,11 @@ public class RLiveAigerTests {
             var result = checker.check();
             String actualResult = result.isSafe() ? "safe" : "unsafe";
 
-            assertEquals("input: " + new File(aagFilePath).getName(),
-                    expectedResult, actualResult);
+            assertEquals(expectedResult, actualResult, "input: " + new File(aagFilePath).getName());
         } catch (IllegalStateException e) {
             if (e.getMessage() != null && e.getMessage().contains("fairness")) {
                 System.out.println("Skipping test: " + e.getMessage());
-                Assume.assumeTrue("Skipping test with multiple fairness expressions", false);
+                Assumptions.assumeTrue(false, "Skipping test with multiple fairness expressions");
             } else {
                 throw e;
             }

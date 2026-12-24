@@ -32,6 +32,7 @@ import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.solver.z3legacy.Z3LegacySolverFactory;
 import hu.bme.mit.theta.sts.STS;
+import hu.bme.mit.theta.sts.analysis.StsToMonolithicAdapter;
 import hu.bme.mit.theta.sts.analysis.config.StsConfigBuilder;
 import hu.bme.mit.theta.sts.dsl.StsDslManager;
 import hu.bme.mit.theta.sts.dsl.StsSpec;
@@ -40,30 +41,22 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
-import org.junit.Assert;
-import org.junit.Test;
-import org.junit.runner.RunWith;
-import org.junit.runners.Parameterized;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 
-@RunWith(value = Parameterized.class)
 public class RLiveTest {
 
-    @Parameterized.Parameter(value = 0)
     public String filePath;
 
-    @Parameterized.Parameter(value = 1)
     public StsConfigBuilder.Domain domain;
 
-    @Parameterized.Parameter(value = 2)
     public StsConfigBuilder.Refinement refinement;
 
-    @Parameterized.Parameter(value = 3)
     public boolean isSafe;
 
-    @Parameterized.Parameter(value = 4)
     public List<Integer> acceptingStateIds;
 
-    @Parameterized.Parameters(name = "{index}: {0}, {1}, {2}, {3}")
     public static Collection<Object[]> data() {
         return Arrays.asList(
                 new Object[][] {
@@ -97,8 +90,14 @@ public class RLiveTest {
     public void test() throws Exception {
 
     }
-//    @Test
-    public void testKFair() throws Exception {
+    @ParameterizedTest(name = "{index}: {0}, {1}, {2}, {3}")
+    @MethodSource("data")
+    public void testKFair(String filePath, StsConfigBuilder.Domain domain, StsConfigBuilder.Refinement refinement, boolean isSafe, List<Integer> acceptingStateIds) throws Exception {
+        this.filePath = filePath;
+        this.domain = domain;
+        this.refinement = refinement;
+        this.isSafe = isSafe;
+        this.acceptingStateIds = acceptingStateIds;
         STS sts;
         if(filePath.endsWith("cfa")) {
             CFA cfa = CfaDslManager.createCfa(new FileInputStream(filePath));
@@ -119,11 +118,17 @@ public class RLiveTest {
 
         var kFairChecker = new KFairChecker<ExplPrec>(sts,new TempChecker<>(), Z3LegacySolverFactory.getInstance(), KFairChecker.Mode.K_FAIR, new ConsoleLogger(Logger.Level.VERBOSE));
 
-        Assert.assertEquals(isSafe, kFairChecker.check().isSafe());
+        Assertions.assertEquals(isSafe, kFairChecker.check().isSafe());
 
     }
-    @Test
-    public void testRlive() throws Exception {
+    @ParameterizedTest(name = "{index}: {0}, {1}, {2}, {3}")
+    @MethodSource("data")
+    public void testRlive(String filePath, StsConfigBuilder.Domain domain, StsConfigBuilder.Refinement refinement, boolean isSafe, List<Integer> acceptingStateIds) throws Exception {
+        this.filePath = filePath;
+        this.domain = domain;
+        this.refinement = refinement;
+        this.isSafe = isSafe;
+        this.acceptingStateIds = acceptingStateIds;
         STS sts;
         if(filePath.endsWith("cfa")) {
             CFA cfa = CfaDslManager.createCfa(new FileInputStream(filePath));
@@ -143,9 +148,15 @@ public class RLiveTest {
         }
 
 
-//       var rLiveChecker = new RLiveChecker<ExplPrec>(StsToMonolithicExprKt.toMonolithicExpr(sts),new TempChecker<>(), true, false);
-//
-//        Assert.assertEquals(isSafe, rLiveChecker.check().isSafe());
+        var rLiveChecker = new RLiveChecker<ExplPrec>(
+                new StsToMonolithicAdapter(sts).getMonolithicExpr(),
+                new TempChecker<>(),
+                true,
+                false,
+                Z3LegacySolverFactory.getInstance(),
+                new ConsoleLogger(Logger.Level.VERBOSE));
+
+        Assertions.assertEquals(isSafe, rLiveChecker.check().isSafe());
     }
 
 

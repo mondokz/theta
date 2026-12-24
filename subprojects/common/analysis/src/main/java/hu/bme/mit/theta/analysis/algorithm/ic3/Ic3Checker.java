@@ -50,7 +50,7 @@ import hu.bme.mit.theta.solver.utils.WithPushPop;
 import java.util.*;
 
 public class Ic3Checker
-        implements SafetyChecker<PredState, Trace<ExplState, ExprAction>, UnitPrec> {
+        implements SafetyChecker<PredState, Trace<ExplState, ExprAction>, UnitPrec>, AutoCloseable {
     private final MonolithicExpr monolithicExpr;
     private final List<Frame> frames;
     private final SolverFactory solverFactory;
@@ -369,13 +369,17 @@ public class Ic3Checker
             abstractActions.add(MonolithicExprKt.action(monolithicExpr));
             abstractStates.add(PredState.of(Not(monolithicExpr.getPropExpr())));
         }
-        final ExprTraceChecker<ItpRefutation> checker =
-                ExprTraceFwBinItpChecker.create(
-                        monolithicExpr.getInitExpr(),
-                        Not(monolithicExpr.getPropExpr()),
-                        solverFactory.createItpSolver());
-        final ExprTraceStatus<ItpRefutation> status =
-                checker.check(Trace.of(abstractStates, abstractActions));
+        final ExprTraceStatus<ItpRefutation> status;
+        try (var itpSolver = solverFactory.createItpSolver()) {
+            final ExprTraceChecker<ItpRefutation> checker =
+                    ExprTraceFwBinItpChecker.create(
+                            monolithicExpr.getInitExpr(),
+                            Not(monolithicExpr.getPropExpr()),
+                            itpSolver);
+            status = checker.check(Trace.of(abstractStates, abstractActions));
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
         checkArgument(status.isFeasible(), "Infeasible trace.");
 
         Trace<Valuation, ? extends Action> trace = status.asFeasible().getValuations();
@@ -407,5 +411,10 @@ public class Ic3Checker
             }
         }
         return Trace.of(states, actions);
+    }
+
+    @Override
+    public void close() throws Exception {
+        solver.close();
     }
 }

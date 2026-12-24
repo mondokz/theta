@@ -21,9 +21,13 @@ import hu.bme.mit.theta.analysis.algorithm.Proof;
 import hu.bme.mit.theta.analysis.algorithm.SafetyChecker;
 import hu.bme.mit.theta.analysis.algorithm.SafetyResult;
 import hu.bme.mit.theta.analysis.algorithm.bounded.MonolithicExpr;
+import hu.bme.mit.theta.analysis.algorithm.ic3.Ic3Checker;
 import hu.bme.mit.theta.analysis.expl.ExplState;
-import hu.bme.mit.theta.common.logging.ConsoleLogger;
+import hu.bme.mit.theta.analysis.expr.ExprAction;
+import hu.bme.mit.theta.analysis.pred.PredState;
+import hu.bme.mit.theta.analysis.unit.UnitPrec;
 import hu.bme.mit.theta.common.logging.Logger;
+import hu.bme.mit.theta.common.logging.NullLogger;
 import hu.bme.mit.theta.core.decl.Decl;
 import hu.bme.mit.theta.core.decl.Decls;
 import hu.bme.mit.theta.core.decl.VarDecl;
@@ -31,7 +35,8 @@ import hu.bme.mit.theta.core.model.ImmutableValuation;
 import hu.bme.mit.theta.core.model.Valuation;
 import hu.bme.mit.theta.core.type.Expr;
 import hu.bme.mit.theta.core.type.LitExpr;
-import hu.bme.mit.theta.core.type.abstracttype.EqExpr;
+import hu.bme.mit.theta.core.type.anytype.PrimeExpr;
+import hu.bme.mit.theta.core.type.anytype.RefExpr;
 import hu.bme.mit.theta.core.type.booltype.AndExpr;
 import hu.bme.mit.theta.core.type.booltype.BoolType;
 import hu.bme.mit.theta.core.utils.ExprUtils;
@@ -48,14 +53,18 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 import static hu.bme.mit.theta.core.type.booltype.BoolExprs.False;
+import static hu.bme.mit.theta.core.type.booltype.BoolExprs.True;
 import static hu.bme.mit.theta.core.type.booltype.SmartBoolExprs.*;
 
 public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P> {
     private final TempChecker<P, InvariantForRlive, Trace<Valuation, StsAction>> baseChecker;
     private final MonolithicExpr monolithicExpr;
-    private Expr<BoolType> c;
+    private final List<VarDecl<?>> stateVars;
+    private final Set<Decl<?>> stateVarSet;
+    private final List<Expr<BoolType>> shoals = new ArrayList<>();
+    private final Set<Expr<BoolType>> shoalSet = new HashSet<>();
     final boolean pruneEnabled;
-    private final UCSolver ucSolver;
+    private UCSolver ucSolver;
     private final Logger logger;
     private final Logger.Level level = Logger.Level.SUBSTEP;
     private boolean useIC3checker;
@@ -70,45 +79,82 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
             final Logger logger) {
         this.pruneEnabled = pruneEnabled;
         this.monolithicExpr = new MonolithicExpr(monolithicExpr.getInitExpr(), monolithicExpr.getTransExpr(), Not(monolithicExpr.getPropExpr()));
+        this.stateVars = computeStateVars(this.monolithicExpr.getVars());
+        this.stateVarSet = new HashSet<>(this.stateVars);
         this.baseChecker = Objects.requireNonNull(baseChecker);
-        this.c = False();
 
         this.logger = logger;
         this.useIC3checker = useIC3;
         this.solverFactory = solverFactory;
-        this.ucSolver = solverFactory.createUCSolver();
     }
 
+    private static List<VarDecl<?>> computeStateVars(final List<VarDecl<?>> allVars) {
+        // For AIGER-derived STSs, project state onto latches and degeneralization bits only
+        // so combinational AND gates and primary inputs do not bloat IC3/visited/shoals.
+        final boolean isAiger = allVars.stream().anyMatch(v -> v.getName().startsWith("LATCH"));
+        if (!isAiger) {
+            return List.copyOf(allVars);
+        }
+        final List<VarDecl<?>> latches = allVars.stream()
+                .filter(v -> !v.getName().startsWith("AND")
+                        && !v.getName().startsWith("IN")
+                        && !v.getName().equals("FALSE"))
+                .toList();
+        return latches.isEmpty() ? List.copyOf(allVars) : latches;
+    }
+
+    private Expr<BoolType> currentShoal() {
+        return shoals.isEmpty() ? False() : Or(shoals);
+    }
+
+    private void addShoal(final Expr<BoolType> expr) {
+        if (expr != null && !expr.equals(False()) && shoalSet.add(expr)) {
+            shoals.add(expr);
+            if (ucSolver != null) {
+                var dPrime = ExprUtils.applyPrimes(expr, VarIndexingFactory.indexing(1));
+                ucSolver.track(PathUtils.unfold(Not(dPrime), 0));
+            }
+        }
+    }
 
     @Override
     public SafetyResult<Proof, Cex> check(final P input) {
-        c = False();
+        shoals.clear();
+        shoalSet.clear();
         System.out.println("rlive started");
         logger.write(level, "r-live started with: ");
         logger.write(level, pruneEnabled ? "pruning enabled \n" : "pruning disabled \n");
-        while (true) {
+        try (final UCSolver solver = solverFactory.createUCSolver()) {
+            this.ucSolver = solver;
+            this.ucSolver.track(PathUtils.unfold(monolithicExpr.getTransExpr(), 0));
+            while (true) {
 
-            var sts = prepareExpressions(monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr(), monolithicExpr.getInitExpr());
-            SafetyResult<InvariantForRlive, Trace<Valuation, StsAction>> result = checkReachability(sts);
+                var sts = prepareInitialQuery(monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr(), monolithicExpr.getInitExpr());
+                SafetyResult<InvariantForRlive, Trace<Valuation, StsAction>> result = checkReachability(sts);
 
-            if (result.isUnsafe()) {
-                List<Trace<Valuation, StsAction>> traceList = new ArrayList<>();
-                traceList.add(getTrace(result));
-                Valuation s = extractReachedNotQState(result);
-                Map<Valuation, Integer> visited = new HashMap<>();
-                var cex = searchCex(s, visited, traceList);
+                if (result.isUnsafe()) {
+                    List<Trace<Valuation, StsAction>> traceList = new ArrayList<>();
+                    traceList.add(getTrace(result));
+                    Valuation s = extractReachedNotQState(result);
+                    Map<Valuation, Integer> visited = new HashMap<>();
+                    var cex = searchCex(s, visited, traceList);
 
-                if (cex != null) {
-                    List<ExplState> states = new ArrayList<>(cex.stream().flatMap(trace -> trace.getStates().stream()).map(ExplState::of).toList());
-                    states.add(0, ExplState.of(ImmutableValuation.from(Collections.emptyMap())));
-                    List<StsAction> actions = Collections.nCopies(states.size() - 1, StsAction.of(new STS(monolithicExpr.getInitExpr(), monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr())));
-                    return SafetyResult.unsafe(Trace.of(states, actions), result.asUnsafe().getProof());
+                    if (cex != null) {
+                        List<ExplState> states = new ArrayList<>(cex.stream().flatMap(trace -> trace.getStates().stream()).map(ExplState::of).toList());
+                        states.add(0, ExplState.of(ImmutableValuation.from(Collections.emptyMap())));
+                        List<StsAction> actions = Collections.nCopies(states.size() - 1, StsAction.of(new STS(monolithicExpr.getInitExpr(), monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr())));
+                        return SafetyResult.unsafe(Trace.of(states, actions), result.asUnsafe().getProof());
+                    }
+                } else {
+                    logger.write(level,"CANT find new bad state from start");
+                    return SafetyResult.safe(result.asSafe().getProof());
                 }
-            } else {
-                logger.write(level,"CANT find new bad state from start");
-                return SafetyResult.safe(result.asSafe().getProof());
-            }
 
+            }
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        } finally {
+            this.ucSolver = null;
         }
     }
 
@@ -144,7 +190,7 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
                 }
             }
 
-            var sts = prepareExpressions(monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr(), s.toExpr());
+            var sts = prepareStepQuery(monolithicExpr.getTransExpr(), monolithicExpr.getPropExpr(), s);
             logger.write(level,"searching new bad state from #%d \n", stateId);
             SafetyResult<InvariantForRlive, Trace<Valuation, StsAction>> result = checkReachability(sts);
             logger.write(level,"search finished: ");
@@ -160,7 +206,8 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
                 }
             } else {
                 var invariant = result.getProof();
-                c = Or(c, invariant.getInvariant());
+                addShoal(invariant.getInvariant());
+                addShoal(And(s.toExpr(), Not(monolithicExpr.getPropExpr())));
                 logger.write(level,"backtrack from shoal \n");
                 return null;
             }
@@ -180,75 +227,86 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
         return Trace.of(valuationList, actionList);
     }
 
+    private static List<Expr<BoolType>> unfoldConjuncts(final Valuation val) {
+        final Expr<BoolType> unfolded = PathUtils.unfold(val.toExpr(), 0);
+        if (unfolded instanceof AndExpr andExpr) {
+            return new ArrayList<>(andExpr.getOps());
+        }
+        return List.of(unfolded);
+    }
+
     private boolean pruneDead(final Valuation s) {
+        final List<Expr<BoolType>> sLits = unfoldConjuncts(s);
+        final Set<Expr<BoolType>> sLitSet = new HashSet<>(sLits);
         while (true) {
-            var cPrime = ExprUtils.applyPrimes(c, VarIndexingFactory.indexing(1));
-            var expr = And(s.toExpr(), monolithicExpr.getTransExpr(), Not(cPrime));
             ucSolver.push();
-            ucSolver.track(PathUtils.unfold(expr, 0));
+            ucSolver.track(sLits);
             var status = ucSolver.check();
             if (status.isSat()) {
                 var model = ucSolver.getModel();
-                var l = PathUtils.unfold(PathUtils.extractValuation(model, 1).toExpr(), VarIndexingFactory.indexing(0));
+                var succVal = PathUtils.extractValuation(model, VarIndexingFactory.indexing(1), stateVars);
                 ucSolver.pop();
+                final List<Expr<BoolType>> lLits = unfoldConjuncts(succVal);
+                final Set<Expr<BoolType>> lLitSet = new HashSet<>(lLits);
                 ucSolver.push();
-                var tUnfold = PathUtils.unfold(monolithicExpr.getTransExpr(), 0);
-                ucSolver.track(tUnfold);
-                var notCUnfold = PathUtils.unfold(Not(cPrime), 0);
-                ucSolver.track(notCUnfold);
-                if (l instanceof AndExpr land) {
-                    for (Expr<BoolType> op : land.getOps()) {
-                        ucSolver.track(op);
-                    }
-                } else {
-                    ucSolver.track(l);
-                }
+                ucSolver.track(lLits);
                 var status2 = ucSolver.check();
                 if (status2.isUnsat()) {
                     var uc = new ArrayList<>(ucSolver.getUnsatCore());
-                    uc.remove(tUnfold);
-                    uc.remove(notCUnfold);
-                    c = Or(c, PathUtils.foldin(And(uc), 0));
+                    uc.retainAll(lLitSet);
                     ucSolver.pop();
+                    addShoal(uc.isEmpty() ? succVal.toExpr() : PathUtils.foldin(And(uc), 0));
                 } else {
                     ucSolver.pop();
                     return false;
                 }
             } else if (status.isUnsat()) {
+                var uc = new ArrayList<>(ucSolver.getUnsatCore());
+                uc.retainAll(sLitSet);
                 ucSolver.pop();
+                addShoal(uc.isEmpty() ? s.toExpr() : PathUtils.foldin(And(uc), 0));
                 return true;
             }
-
-
         }
     }
 
-
-    private STS prepareExpressions(Expr<BoolType> t, Expr<BoolType> q, Expr<BoolType> i) {
+    private STS prepareInitialQuery(Expr<BoolType> t, Expr<BoolType> q, Expr<BoolType> i) {
+        var c = currentShoal();
         var cPrime = ExprUtils.applyPrimes(c, VarIndexingFactory.indexing(1));
-        var transExpr = And(t, And(Not(c), Not(cPrime)));
-        var targetExpr = And(Not(q), And(t, Not(cPrime)));
+        var initExpr = And(i, Not(c));
+        var transExpr = And(t, Not(c), Not(cPrime));
+        var propExpr = Or(q, c);
+        return new STS(initExpr, transExpr, propExpr);
+    }
 
-        STS tempSts = new STS(i,transExpr,Not(targetExpr));
-        Map<VarDecl<?>,VarDecl<?>> varMap = new HashMap<>();
+    private STS prepareStepQuery(Expr<BoolType> t, Expr<BoolType> q, Valuation s) {
+        var c = currentShoal();
+        var cPrime = ExprUtils.applyPrimes(c, VarIndexingFactory.indexing(1));
+        var transExpr = And(t, Not(c), Not(cPrime));
+        var propExpr = Or(q, c);
 
-        tempSts.getVars().forEach(var -> {
-            VarDecl<?> tempVar = Decls.Var(var.getName() + "_temp", var.getType());
-            varMap.put(var,tempVar);
-        });
+        // Enforce Not(q) on the predecessor state s so input-dependent acceptance
+        // literals cannot be bypassed when leaving s.
+        var simplified = ExprUtils.simplify(And(Not(q), t), s);
+        Map<Decl<?>, VarDecl<?>> tempVars = new HashMap<>();
+        var nextFromS = unprimeAndRenameUnbound(simplified, tempVars);
+        var initExpr = And(nextFromS, Not(c));
+        return new STS(initExpr, transExpr, propExpr);
+    }
 
-        // for each v : v = v_temp''
-        Collection<? extends Expr<BoolType>> varEqTempVar = varMap.entrySet().stream()
-                .map(entry -> EqExpr.create2(entry.getKey().getRef(), ExprUtils.applyPrimes(entry.getValue().getRef(),VarIndexingFactory.indexing(1))))
-                .toList();
-
-        var Ts = And(
-                ExprUtils.changeDecls(i,varMap),
-                ExprUtils.changeDecls(t,varMap),
-                And(varEqTempVar)
-        );
-
-        return new STS(Ts,transExpr,Not(targetExpr));
+    @SuppressWarnings("unchecked")
+    private <T extends hu.bme.mit.theta.core.type.Type> Expr<T> unprimeAndRenameUnbound(
+            Expr<T> expr, Map<Decl<?>, VarDecl<?>> tempVars) {
+        if (expr instanceof PrimeExpr<?> prime) {
+            return (Expr<T>) prime.getOp();
+        }
+        if (expr instanceof RefExpr<?> ref) {
+            VarDecl<?> tmp = tempVars.computeIfAbsent(
+                    ref.getDecl(),
+                    d -> Decls.Var(d.getName() + "_temp", d.getType()));
+            return (Expr<T>) tmp.getRef();
+        }
+        return expr.map(child -> unprimeAndRenameUnbound(child, tempVars));
     }
 
     private Valuation extractReachedNotQState(SafetyResult<InvariantForRlive, Trace<Valuation, StsAction>> result) {
@@ -256,14 +314,45 @@ public class RLiveChecker<P extends Prec> implements SafetyChecker<Proof, Cex, P
         Valuation val = trace.getStates().get(trace.getStates().size() - 1);
 
         Map<Decl<?>,LitExpr<?>> filteredMap = val.toMap().entrySet().stream()
-                .filter(entry -> !entry.getKey().getName().contains("_temp"))
+                .filter(entry -> stateVarSet.contains(entry.getKey()))
                 .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
         return ImmutableValuation.from(filteredMap);
     }
 
     private SafetyResult<InvariantForRlive, Trace<Valuation, StsAction>> checkReachability(STS sts) {
+        if (sts.getInit().equals(False())) {
+            return SafetyResult.safe(new InvariantForRlive(False()));
+        }
         if (useIC3checker) {
-            //TODO merge and use ic3, for now fallback to cegar
+            final MonolithicExpr queryExpr = new MonolithicExpr(
+                    sts.getInit(),
+                    sts.getTrans(),
+                    sts.getProp(),
+                    VarIndexingFactory.indexing(1),
+                    stateVars);
+            try (final Ic3Checker ic3 = new Ic3Checker(
+                    queryExpr,
+                    solverFactory,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    true,
+                    NullLogger.getInstance())) {
+                final SafetyResult<PredState, Trace<ExplState, ExprAction>> res = ic3.check(UnitPrec.getInstance());
+                if (res.isSafe()) {
+                    return SafetyResult.safe(new InvariantForRlive(res.asSafe().getProof().toExpr()));
+                } else {
+                    final List<Valuation> vals = res.asUnsafe().getCex().getStates().stream()
+                            .map(ExplState::getVal)
+                            .toList();
+                    final List<StsAction> actions = Collections.nCopies(Math.max(0, vals.size() - 1), StsAction.of(sts));
+                    return SafetyResult.unsafe(Trace.of(vals, actions), new InvariantForRlive(True()));
+                }
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
         }
         StsConfig<? extends State, ? extends Action, ? extends Prec> config =
                 new StsConfigBuilder(StsConfigBuilder.Domain.EXPL, StsConfigBuilder.Refinement.FW_BIN_ITP, solverFactory)

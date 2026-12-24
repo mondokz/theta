@@ -230,7 +230,7 @@ public class LivenessStsCli {
         }
         var mon = new L2SMEPass<>().forward(new MonolithicExpr(
                 sts.getInit(), sts.getTrans(), sts.getProp(), indexingBuilder.build()
-        )).getTransformOut();
+        )).getExpressionResult();
 
         switch (safetyChecker) {
             case CEGAR:
